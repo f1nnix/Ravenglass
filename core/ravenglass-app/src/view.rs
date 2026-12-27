@@ -1,0 +1,132 @@
+//! What the shell draws.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use ravenglass_text::Doc;
+
+use crate::model::{Model, Phase, Reveal, Toast};
+use crate::ops::{Commit, ListError, Range, Repo, Status};
+use crate::points::PointRow;
+
+#[derive(Clone, Debug, Default)]
+pub struct ViewModel {
+    pub phase: Phase,
+    /// The folder that was asked for.
+    pub path: String,
+    pub repo: Option<Repo>,
+    pub range: Option<Range>,
+    pub main: Option<String>,
+    pub base: Option<Commit>,
+    pub commits: u32,
+    pub error: Option<ListError>,
+    pub loading: bool,
+
+    pub rows: Arc<Vec<TreeRow>>,
+    pub all: bool,
+    /// Every file of the folder.
+    pub every: u32,
+    pub changed: u32,
+    pub read: u32,
+    pub added: u32,
+    pub removed: u32,
+
+    pub open: Option<OpenView>,
+    pub reveal: Reveal,
+    pub fold: bool,
+
+    pub palette: Option<PaletteView>,
+    pub toast: Option<(u64, Toast)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub path: Arc<str>,
+    pub name: Arc<str>,
+    pub depth: u16,
+    pub folder: bool,
+    pub open: bool,
+    /// It changed, or something in it did.
+    pub changed: bool,
+    pub status: Option<Status>,
+    pub added: u32,
+    pub removed: u32,
+    pub read: bool,
+    /// It changed after it was read.
+    pub again: bool,
+    pub picked: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenView {
+    pub path: Arc<str>,
+    pub old_path: Option<Arc<str>>,
+    pub status: Option<Status>,
+    /// `None`: it is being read; what was on the screen may stay a moment.
+    pub doc: Option<Arc<Doc>>,
+    pub current: Option<u32>,
+    pub old: BTreeSet<u32>,
+    pub gaps: BTreeSet<u32>,
+    pub read: bool,
+    pub again: bool,
+    /// Its number among the changed files, from 1; 0: it didn't change.
+    pub position: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PaletteView {
+    pub files: bool,
+    /// The first point, once it is chosen.
+    pub from: Option<PointRow>,
+    pub query: String,
+    pub rows: Arc<Vec<PaletteRow>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteRow {
+    File { path: Arc<str>, changed: bool },
+    Point(PointRow),
+}
+
+pub fn view(m: &Model) -> ViewModel {
+    let listing = m.listing.as_deref();
+    let facts = m.files.values().filter_map(|f| f.facts);
+    let (added, removed) = facts.fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+    ViewModel {
+        phase: m.phase.clone(),
+        path: m.folder().into(),
+        repo: m.repo.clone(),
+        range: m.range.clone().or_else(|| m.proposed().cloned()),
+        main: listing.and_then(|l| l.main.clone()),
+        base: listing.and_then(|l| l.base.clone()),
+        commits: listing.map_or(0, |l| l.commits),
+        error: m.error.clone(),
+        loading: m.is_loading(),
+        rows: m.rows.clone(),
+        all: m.all,
+        every: listing.map_or(0, |l| l.tree.files),
+        changed: listing.map_or(0, |l| l.changes.len() as u32),
+        read: listing.map_or(0, |l| l.changes.iter().filter(|c| m.read.contains_key(&*c.path)).count() as u32),
+        added,
+        removed,
+        open: m.open.as_ref().map(|o| {
+            let change = m.change(&o.path);
+            OpenView {
+                path: o.path.clone(),
+                old_path: change.and_then(|c| c.old_path.clone()),
+                status: change.map(|c| c.status),
+                doc: o.doc.clone(),
+                current: o.current,
+                old: o.old.clone(),
+                gaps: o.gaps.clone(),
+                read: m.read.contains_key(&*o.path),
+                again: m.again.contains(&*o.path),
+                position: m.position(),
+            }
+        }),
+        reveal: m.reveal,
+        fold: m.fold,
+        palette: m.palette.as_ref().map(|p| PaletteView { files: p.files, from: p.from.clone(), query: p.query.clone(), rows: p.rows.clone() }),
+        toast: m.toast,
+    }
+}

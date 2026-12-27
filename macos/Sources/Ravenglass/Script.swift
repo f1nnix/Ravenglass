@@ -1,0 +1,388 @@
+// A run without a person: `RAVENGLASS_SCRIPT=file` does what the file says
+// with real events, one command in a line, and prints what came of it.
+// macos/check.sh runs the ones in macos/Scripts. With a script the program
+// keeps nothing of the user's: RAVENGLASS_SUPPORT has to be given too.
+//
+//   open PATH              open a folder, wait for the list
+//   again                  quit and open the same folder anew
+//   key [shift+…]NAME …    press keys: space, return, esc, up, a…z, [ ]
+//   type TEXT              type into the field that has the keyboard
+//   click X Y [N]          N times; also: drag X Y X Y, point X Y, wheel X Y D
+//   press NAME             click in the middle of the button called so
+//   buttons                every button that is seen gets the clicks on it
+//   panel                  the system's open panel is here; cancel it
+//   choose PATH            from now on it isn't asked: this is the answer
+//   roll X Y D N           the wheel N times, 8 ms apart
+//   do ACTION [TITLE]      an item of the menu: find:, toggleSidebar: …
+//   cannot ACTION          that item is disabled now
+//   run COMMAND            in the folder: what the agent would do
+//   wait [MS]              till everything stands still, or so long
+//   until WHAT VALUE       changed 3, read 1, path a.swift, current 2, doc new
+//   hold / held            remember where the rows are / nothing has moved:
+//                          `held tree`, `held code`, `held line N`
+//   expect WHAT VALUE      as `until`, but now; also: selected TEXT, text TEXT
+//   shot NAME              a picture of the window
+//   size W H, theme ID, light light|dark, scale POINTS
+//   time NAME COMMAND…     how long the command takes till it is drawn
+//   frames NAME COMMAND…   how long the main thread was busy for each frame
+
+import AppKit
+import Islands
+import RavenglassRust
+
+@MainActor final class Script {
+    static let file = ProcessInfo.processInfo.environment["RAVENGLASS_SCRIPT"]
+    static var isOn: Bool { file != nil }
+    private static var running: Script?
+
+    private var window: ReviewWindow
+    private let folder: String
+    private var failed = 0
+    private var line = "" { didSet { watchdog(line) } }
+    private var limit: DispatchSourceTimer?
+    private var tree: [String: CGFloat] = [:], code: [RowKey: CGFloat] = [:]
+    private var document: UInt64 = 0
+    private var takes = 0
+    private var isTimed = false
+
+    static func begin() -> Bool {
+        guard let file, let text = try? String(contentsOfFile: file, encoding: .utf8) else { return isOn }
+        guard ProcessInfo.processInfo.environment["RAVENGLASS_SUPPORT"] != nil else {
+            print("RAVENGLASS_SUPPORT isn't given")
+            exit(2)
+        }
+        let s = Script(folder: ProcessInfo.processInfo.environment["RAVENGLASS_SHOTS"] ?? NSTemporaryDirectory())
+        running = s
+        // What was said has to be seen even if it never comes to an end.
+        setvbuf(stdout, nil, _IOLBF, 0)
+        Task { await s.run(text) }
+        return true
+    }
+
+    private init(folder: String) {
+        self.folder = folder
+        window = AppDelegate.shared.newWindow()
+        show()
+    }
+
+    private func show() {
+        window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 780), display: true)
+        window.orderFrontRegardless()
+        window.onTake = { [weak self] in self?.takes += 1 }
+    }
+
+    private func run(_ text: String) async {
+        for l in text.split(separator: "\n") {
+            line = l.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            await perform(line)
+        }
+        print(failed == 0 ? "ok" : "FAILED: \(failed)")
+        window.core.shutdown()
+        fflush(stdout)
+        exit(failed == 0 ? 0 : 1)
+    }
+
+    /// A step that never ends, a panel that nobody closes: say which it was.
+    private func watchdog(_ line: String) {
+        limit?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: .global())
+        t.schedule(deadline: .now() + 20)
+        t.setEventHandler {
+            print("  STUCK `\(line)`")
+            exit(1)
+        }
+        t.resume()
+        limit = t
+    }
+
+    private func check(_ ok: Bool, _ what: @autoclosure () -> String) {
+        guard !ok else { return }
+        failed += 1
+        print("  WRONG `\(line)`: \(what())")
+    }
+
+    private func perform(_ l: String) async {
+        let words = l.split(separator: " ").map(String.init), rest = l.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        let n = words.compactMap(Double.init).map { CGFloat($0) }
+        switch words[0] {
+        case "open":
+            window.open(rest)
+            await until("stage") { !$0.loading && ($0.stage == .proposal || $0.stage == .review) || $0.stage == .failed }
+            await settle()
+        case "again":
+            let path = window.folder ?? ""
+            window.core.shutdown()
+            window.orderOut(nil)
+            AppDelegate.shared.closed(window)
+            window = AppDelegate.shared.newWindow()
+            show()
+            await perform("open \(path)")
+        case "key": for k in words.dropFirst() { press(k); await turn() }
+        case "type":
+            if let e = window.firstResponder as? NSTextView { e.insertText(rest, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            await settle()
+        case "click": for i in 1...max(1, n.count > 2 ? Int(n[2]) : 1) { await click(n[0], n[1], i) }
+        case "press":
+            guard let b = buttons.first(where: { $0.accessibilityLabel() == rest }) else { return check(false, "there are \(buttons.map { $0.accessibilityLabel() ?? "?" })") }
+            let r = b.convert(b.bounds, to: nil)
+            await click(r.midX, window.frame.height - r.midY, 1)
+            await settle()
+        case "buttons":
+            // Its middle, and near its ends. Asked of the whole window: the
+            // system's title bar lies over what we draw.
+            for b in buttons {
+                for x in [0.1, 0.5, 0.9] {
+                    let p = b.convert(NSPoint(x: b.bounds.width * x, y: b.bounds.midY), to: nil), v = window.contentView?.superview?.hitTest(p)
+                    check(v === b, "\(b.accessibilityLabel() ?? "?") is under \(v.map { "\(type(of: $0))" } ?? "nothing")")
+                }
+            }
+        case "panel":
+            let begin = CACurrentMediaTime()
+            while !(NSApp.modalWindow is NSOpenPanel), CACurrentMediaTime() - begin < 5 { await turn() }
+            guard let p = NSApp.modalWindow as? NSOpenPanel else { return check(false, "there is no panel") }
+            try? await Task.sleep(for: .milliseconds(500))
+            check(p.isVisible, "the panel isn't seen")
+            p.cancel(nil)
+            await settle()
+        case "choose": AppDelegate.shared.chooseFolders = { [URL(filePath: rest)] }
+        case "drag":
+            mouse(.leftMouseDown, n[0], n[1], 1)
+            for i in 1...8 { mouse(.leftMouseDragged, n[0] + (n[2] - n[0]) * CGFloat(i) / 8, n[1] + (n[3] - n[1]) * CGFloat(i) / 8, 1) }
+            mouse(.leftMouseUp, n[2], n[3], 1)
+            await heard()
+        case "point": mouse(.mouseMoved, n[0], n[1], 0)
+        case "wheel": wheel(n[0], n[1], n[2])
+        case "roll":
+            for _ in 0..<Int(n[3]) { wheel(n[0], n[1], n[2]); try? await Task.sleep(for: .milliseconds(8)) }
+        case "do": choose(words[1], title: words.dropFirst(2).joined(separator: " "))
+        case "cannot":
+            guard let menu = NSApp.mainMenu else { return }
+            let all = menu.items.flatMap { $0.submenu?.items ?? [] }
+            let i = all.first { $0.action == Selector(words[1]) }
+            i?.target = window
+            i?.menu?.update()
+            check(i?.isEnabled == false, "it can be chosen")
+            i?.target = nil
+        case "run":
+            let p = Process()
+            (p.executableURL, p.arguments) = (URL(filePath: "/bin/sh"), ["-c", rest])
+            p.currentDirectoryURL = window.folder.map { URL(filePath: $0) }
+            try? p.run()
+            p.waitUntilExit()
+        case "wait": if let ms = n.first { try? await Task.sleep(for: .milliseconds(Int(ms))) } else { await settle() }
+        case "until":
+            let ok = await until(rest) { [self] _ in value(words[1]) == words.dropFirst(2).joined(separator: " ") || (words[1] == "doc" && window.code.doc?.id != document) }
+            check(ok, "it is \(value(words[1]))")
+            document = window.code.doc?.id ?? 0
+        case "expect":
+            let wanted = words.dropFirst(2).joined(separator: " "), is_ = value(words[1]).trimmingCharacters(in: .whitespaces)
+            check(is_ == wanted, "it is \(is_)")
+        case "hold": (tree, code, document) = (window.tree.picture, seen, window.code.doc?.id ?? 0)
+        case "held": held(words)
+        case "shot":
+            await settle()
+            let p = Process()
+            (p.executableURL, p.arguments) = (URL(filePath: "/usr/sbin/screencapture"), ["-x", "-o", "-l\(window.windowNumber)", "\(folder)/\(words[1]).png"])
+            try? p.run()
+            p.waitUntilExit()
+        case "size": window.setContentSize(NSSize(width: n[0], height: n[1])); await settle()
+        case "theme": Island.Theme.all.first { $0.id == words[1] }.map { Look.now = Look(theme: $0, isDark: Look.now.isDark); window.restyle() }
+        case "light":
+            window.appearance = NSAppearance(named: words[1] == "dark" ? .darkAqua : .aqua)
+            Look.now = Look(theme: Look.now.theme, isDark: words[1] == "dark")
+            window.restyle()
+        case "time":
+            let t = CACurrentMediaTime(), before = takes
+            isTimed = true
+            await perform(words.dropFirst(2).joined(separator: " "))
+            while takes == before, CACurrentMediaTime() - t < 5 { await turn() }
+            CATransaction.flush()
+            isTimed = false
+            print(String(format: "  %@: %.1f ms", words[1], (CACurrentMediaTime() - t) * 1000))
+        case "frames": await frames(words[1], words.dropFirst(2).joined(separator: " "))
+        case "print": print("  \(rest): \(rest.split(separator: " ").map { value(String($0)) }.joined(separator: ", "))")
+        default: check(false, "no such command")
+        }
+    }
+
+    /// Through the menu, as the user does: the item has to be there, to be
+    /// enabled, and to be called what it is called.
+    private func choose(_ action: String, title: String) {
+        func find(_ m: NSMenu) -> NSMenuItem? {
+            for i in m.items {
+                if i.action == Selector(action) { return i }
+                if let found = i.submenu.flatMap(find) { return found }
+            }
+            return nil
+        }
+        guard let i = NSApp.mainMenu.flatMap(find), let menu = i.menu else { return check(false, "it isn't in the menu") }
+        // The program isn't in front, so the system wouldn't find the window.
+        let was = i.target
+        if was == nil { i.target = window }
+        defer { i.target = was }
+        menu.update()
+        check(title.isEmpty || i.title == title, "it is called \(i.title)")
+        check(i.isEnabled, "it is disabled")
+        if i.isEnabled { window.tryToPerform(Selector(action), with: i) }
+    }
+
+    private func value(_ what: String) -> String {
+        let s = window.state, o = s?.open
+        return switch what {
+        case "stage": "\(s?.stage ?? .empty)"
+        case "changed": "\(s?.changed ?? 0)"
+        case "read": "\(s?.read ?? 0)"
+        case "path": o?.path ?? ""
+        case "current": o?.current.map(String.init) ?? ""
+        case "old": o.map { $0.old.map(String.init).joined(separator: ",") } ?? ""
+        case "fold": "\(s?.fold ?? false)"
+        case "all": "\(s?.all ?? false)"
+        case "rows": "\(window.tree.rows.count)"
+        case "files": window.tree.rows.filter { !$0.isFolder }.map(\.path).joined(separator: " ")
+        case "selected": window.code.selectedText ?? ""
+        case "text": window.code.doc.map { d in (0..<min(d.new.count, 1)).map(d.new.string).joined() } ?? ""
+        case "top": "\(window.code.sight.top)"
+        case "palette": s?.palette.map { $0.files ? "files" : $0.from == nil ? "points" : "second" } ?? ""
+        case "sidebar": "\(!Settings.isSidebarHidden)"
+        case "finding": "\(window.finding)"
+        case "from": "\(s?.from?.kind ?? .now)"
+        case "age":
+            {
+                var p = kinfo_proc(), n = MemoryLayout<kinfo_proc>.size, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+                sysctl(&name, 4, &p, &n, nil, 0)
+                let t = p.kp_proc.p_starttime
+                return String(format: "%.0f ms", (Date().timeIntervalSince1970 - Double(t.tv_sec) - Double(t.tv_usec) / 1e6) * 1000)
+            }()
+        case "memory":
+            {
+                var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)
+                _ = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+                return "\(i.phys_footprint / 1_000_000) MB"
+            }()
+        case "note": window.note
+        case "trouble": s?.trouble.map { "\($0)" } ?? ""
+        default: "?"
+        }
+    }
+
+    /// The code's rows and where they are in the window.
+    private var seen: [RowKey: CGFloat] {
+        let c = window.code, top = window.frame.height - c.convert(c.bounds, to: nil).maxY
+        return c.picture.mapValues { $0 + top }
+    }
+
+    /// What was held is where it was. The code's rows are counted from the
+    /// top of the window, as they are seen.
+    private func held(_ words: [String]) {
+        let near = { (a: CGFloat?, b: CGFloat?) in a != nil && b != nil && abs(a! - b!) < 0.51 }
+        switch words.dropFirst().first {
+        case "tree":
+            guard let p = window.tree.rows.first(where: { $0.isPicked })?.path else { return check(false, "no file is open") }
+            let now = window.tree.picture
+            check(near(tree[p], now[p]), "\(p) was at \(tree[p] ?? -1), it is at \(now[p] ?? -1)")
+        case "line":
+            let key = RowKey(kind: .new, line: Int32(words[2]) ?? 0), now = seen
+            check(near(code[key], now[key]), "it was at \(code[key] ?? -1), it is at \(now[key] ?? -1)")
+        default:
+            let now = seen, moved = code.filter { $0.key.kind != .gap && !near($0.value, now[$0.key]) }
+            check(code.count > 10 && moved.isEmpty, "\(moved.count) of \(code.count) rows moved")
+        }
+    }
+
+    // ----- waiting ---------------------------------------------------------------------
+
+    private func turn() async { try? await Task.sleep(for: .milliseconds(1)) }
+
+    /// Nothing came from the core for a while, and nothing glides.
+    private func settle() async {
+        // What is measured is the program, not this waiting.
+        if isTimed { return }
+        var last = takes, quiet = CACurrentMediaTime()
+        let begin = quiet
+        while CACurrentMediaTime() - begin < 6 {
+            try? await Task.sleep(for: .milliseconds(10))
+            if takes != last || window.state?.loading == true || window.code.scroll.isGliding || window.tree.scroll.isGliding { (last, quiet) = (takes, CACurrentMediaTime()) }
+            if CACurrentMediaTime() - quiet > 0.35 { return }
+        }
+    }
+
+    @discardableResult
+    private func until(_ what: String, _ is_: (Snapshot) -> Bool) async -> Bool {
+        let begin = CACurrentMediaTime()
+        while CACurrentMediaTime() - begin < 8 {
+            if let s = window.state, is_(s) { return true }
+            await turn()
+        }
+        return false
+    }
+
+    /// Does the command and measures how evenly the main thread keeps up.
+    private func frames(_ name: String, _ command: String) async {
+        final class Meter: NSObject {
+            var gaps: [Double] = [], last = 0.0
+            @objc func tick(_ l: CADisplayLink) {
+                let now = CACurrentMediaTime()
+                if last > 0 { gaps.append((now - last) * 1000) }
+                last = now
+            }
+        }
+        let m = Meter(), link = window.contentView!.displayLink(target: m, selector: #selector(Meter.tick))
+        link.add(to: .main, forMode: .common)
+        await perform(command)
+        try? await Task.sleep(for: .milliseconds(300))
+        link.invalidate()
+        let g = m.gaps.sorted()
+        guard !g.isEmpty else { return print("  \(name): no frames, the window can't be seen") }
+        print(String(format: "  %@: %d frames, middle %.1f ms, 95%% %.1f ms, worst %.1f ms", name, g.count, g[g.count / 2], g[g.count * 95 / 100], g.last!))
+    }
+
+    // ----- events ------------------------------------------------------------------------
+
+    private static let codes: [String: UInt16] = [
+        "space": 49, "return": 36, "esc": 53, "up": 126, "down": 125, "left": 123, "right": 124, "pageup": 116, "pagedown": 121, "home": 115, "end": 119, "delete": 51,
+        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "f7": 98,
+    ]
+
+    private func press(_ name: String) {
+        var parts = name.split(separator: "+").map(String.init), flags: NSEvent.ModifierFlags = []
+        let key = parts.removeLast()
+        for p in parts { flags.insert(p == "shift" ? .shift : p == "alt" ? .option : p == "cmd" ? .command : .control) }
+        guard let code = Self.codes[key] else { return check(false, "no such key \(key)") }
+        let special = [36: "\r", 53: "\u{1B}", 126: "\u{F700}", 125: "\u{F701}", 49: " ", 51: "\u{7F}"][Int(code)] ?? key
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: special, charactersIgnoringModifiers: special, isARepeat: false, keyCode: code) { window.sendEvent(e) }
+        }
+    }
+
+    /// From the window's top left corner, as in a picture of it.
+    private func click(_ x: CGFloat, _ y: CGFloat, _ count: Int) async {
+        mouse(.leftMouseDown, x, y, count)
+        mouse(.leftMouseUp, x, y, count)
+        await heard()
+    }
+
+    /// The events went through the program's own queue: till it is empty.
+    private func heard() async {
+        let begin = CACurrentMediaTime()
+        repeat { await turn() } while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged], until: nil, inMode: .default, dequeue: false) != nil && CACurrentMediaTime() - begin < 2
+    }
+
+    private var buttons: [Pressable] {
+        func all(_ v: NSView) -> [Pressable] { v.isHidden || v.alphaValue == 0 || v.visibleRect.isEmpty ? [] : (v as? Pressable).map { [$0] } ?? v.subviews.flatMap(all) }
+        return window.contentView.map(all) ?? []
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, _ count: Int) {
+        let p = NSPoint(x: x, y: window.frame.height - y)
+        guard let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: type == .leftMouseUp ? 0 : 1) else { return }
+        if type == .mouseMoved, let v = window.contentView?.hitTest(p) { v.mouseMoved(with: e) } else { NSApp.postEvent(e, atStart: false) }
+    }
+
+    private func wheel(_ x: CGFloat, _ y: CGFloat, _ d: CGFloat) {
+        guard let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-d), wheel2: 0, wheel3: 0), let e = NSEvent(cgEvent: c) else { return }
+        var v = window.contentView?.hitTest(NSPoint(x: x, y: window.frame.height - y))
+        while let u = v, !(u is NSScrollView) { v = u.superview }
+        v?.scrollWheel(with: e)
+    }
+}

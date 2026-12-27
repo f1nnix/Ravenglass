@@ -1,0 +1,119 @@
+//! Ravenglass's core for the AppKit shell.
+//!
+//! The shell starts a [`Core`] for each window, sends [`Input`]s (never
+//! waits), and when its [`CoreHost`] hears `changed()` takes a [`Snapshot`]. The
+//! snapshot is small whatever the folder holds; what is big is fetched when
+//! its version moves: the tree's rows, the palette's rows, and the open
+//! [`Document`], whose lines come packed as numbers ([`packed`]) so that
+//! thousands of them cross in one copy.
+//!
+//! Nothing is decided here: every decision is in `ravenglass-app`.
+
+uniffi::setup_scaffolding!();
+
+pub mod document;
+pub mod input;
+pub mod packed;
+pub mod snapshot;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use parking_lot::Mutex;
+use ravenglass_app::{PaletteRow, TreeRow};
+use ravenglass_runtime::{Runtime, Ui};
+
+use crate::document::Document;
+use crate::input::Input;
+use crate::snapshot::{PaletteItem, Snapshot};
+
+/// The shell's side.
+#[uniffi::export(with_foreign)]
+pub trait CoreHost: Send + Sync {
+    /// Take a new snapshot. Called on the core's thread: hop to the main one
+    /// and return. The next call comes only after `snapshot()`.
+    fn changed(&self);
+}
+
+struct HostUi {
+    host: Arc<dyn CoreHost>,
+    pending: Arc<AtomicBool>,
+}
+
+impl Ui for HostUi {
+    fn render(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            self.host.changed();
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct Core {
+    runtime: Runtime,
+    pending: Arc<AtomicBool>,
+    held: Mutex<Held>,
+}
+
+/// What the last snapshot was made of.
+#[derive(Default)]
+struct Held {
+    rows: (u64, Arc<Vec<TreeRow>>),
+    palette: (u64, Arc<Vec<PaletteRow>>),
+    document: Option<Arc<Document>>,
+}
+
+#[uniffi::export]
+impl Core {
+    /// `support`: the folder where the reviews are kept.
+    #[uniffi::constructor]
+    pub fn start(host: Arc<dyn CoreHost>, support: String) -> Arc<Core> {
+        static LOG: std::sync::Once = std::sync::Once::new();
+        LOG.call_once(|| {
+            let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).try_init();
+        });
+        let pending = Arc::new(AtomicBool::new(false));
+        let runtime = Runtime::start(PathBuf::from(support), Arc::new(HostUi { host, pending: pending.clone() }));
+        Arc::new(Core { runtime, pending, held: Mutex::default() })
+    }
+
+    pub fn send(&self, input: Input) {
+        self.runtime.send(input.into());
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.pending.store(false, Ordering::Release);
+        let view = self.runtime.view();
+        let mut held = self.held.lock();
+        // The core makes the rows anew more often than they change.
+        if !Arc::ptr_eq(&held.rows.1, &view.rows) {
+            let same = *held.rows.1 == *view.rows;
+            held.rows = (held.rows.0 + u64::from(!same), view.rows.clone());
+        }
+        let rows = view.palette.as_ref().map(|p| p.rows.clone()).unwrap_or_default();
+        if !Arc::ptr_eq(&held.palette.1, &rows) {
+            held.palette = (held.palette.0 + 1, rows);
+        }
+        let doc = view.open.as_ref().and_then(|o| o.doc.clone());
+        if held.document.as_ref().map(|d| d.0.id) != doc.as_ref().map(|d| d.id) {
+            held.document = doc.map(|d| Arc::new(Document(d)));
+        }
+        Snapshot::new(&view, held.rows.0, held.palette.0, held.document.clone())
+    }
+
+    /// The tree as of the last snapshot ([`packed::rows`]).
+    pub fn rows(&self) -> Vec<u8> {
+        packed::rows(&self.held.lock().rows.1)
+    }
+
+    /// The palette's rows as of the last snapshot.
+    pub fn palette_rows(&self) -> Vec<PaletteItem> {
+        self.held.lock().palette.1.iter().map(PaletteItem::from).collect()
+    }
+
+    /// Writes the review down and stops. Call it once, before the program ends.
+    pub fn shutdown(&self) {
+        self.runtime.shutdown();
+    }
+}

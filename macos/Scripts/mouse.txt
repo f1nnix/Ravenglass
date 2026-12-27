@@ -1,0 +1,90 @@
+# Everything by the pointer alone, as someone does who doesn't know the keys.
+open /nowhere
+buttons
+press Open a Repository…
+panel
+expect stage failed
+choose $SHOP
+press Open a Repository…
+until stage proposal
+until changed 5
+buttons
+press Choose from what to what
+expect palette points
+# Beside it: it goes away, and nothing else happens.
+click 900 700
+wait
+expect palette
+expect stage proposal
+press Start the Review
+expect stage review
+expect path Sources/Billing/DiscountRule.swift
+buttons
+# A file in the list, and a folder.
+click 140 200
+wait
+expect path Sources/Billing/Invoice.swift
+buttons
+click 100 144
+wait
+expect rows 6
+click 100 144
+wait
+expect rows 9
+# The bar over the file.
+press Show the next change
+expect current 1
+press Show the previous change
+expect current 0
+press Show the old code
+expect old 0
+press Hide the old code
+expect old
+press Show only changes
+expect fold true
+press Show whole files
+expect fold false
+press Mark as read
+expect read 1
+press Mark as not read
+expect read 0
+press Show all files
+expect all true
+press Show only changed files
+expect all false
+press Show or hide the list
+buttons
+expect sidebar false
+press Show or hide the list
+expect sidebar true
+# From what to what, by the words over the list, in two steps.
+click 60 70
+wait
+expect palette points
+click 500 210
+wait
+expect palette second
+click 500 179
+wait
+expect palette
+expect from head
+# The strip for finding.
+click 140 172
+wait
+do find:
+wait
+type total
+wait
+buttons
+press Show the next match
+press Close
+expect finding false
+# Code is chosen with the pointer.
+drag 400 100 700 100
+wait
+expect selected  orders get a discount, and how much o
+# A folder that was open before.
+open /nowhere
+press $SHOP
+until stage review
+buttons

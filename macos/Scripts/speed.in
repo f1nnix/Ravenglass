@@ -1,0 +1,37 @@
+time list open $REPO
+print age
+wait
+print changed rows
+time first-file key return
+wait
+time next-file key ]
+wait
+time next-file key ]
+wait
+time next-file key ]
+wait
+time next-file key ]
+wait
+frames step key j
+frames step key j
+frames roll roll 700 400 60 200
+wait
+frames all-files key a
+wait
+frames roll-list roll 100 400 60 100
+wait
+frames changed-only key a
+wait
+frames fold key f
+wait
+frames unfold key f
+wait
+frames old key o
+wait
+frames files do goToFile:
+wait
+time letter type e
+time letter type r
+key esc
+wait
+print memory

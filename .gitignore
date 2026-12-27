@@ -1,0 +1,6 @@
+.DS_Store
+core/target/
+macos/.build/
+macos/build/
+macos/Frameworks/
+macos/Sources/RavenglassRust/

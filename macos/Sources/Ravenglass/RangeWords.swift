@@ -1,0 +1,71 @@
+// From what to what, in words. The core has only names and numbers.
+
+import RavenglassRust
+
+enum RangeWords {
+    /// `Since main`, `Last 3 commits`, `Not committed`.
+    static func short(_ s: Snapshot) -> String {
+        guard let from = s.from, let to = s.to else { return "" }
+        let end: String? = switch to.kind {
+        case .now, .fork: nil
+        case .head: from.kind == .fork || from.kind == .before ? tr("committed") : tr("to the last commit")
+        default: tr("to %@", to.name)
+        }
+        let begin = switch from.kind {
+        case .fork: tr("Since %@", s.main ?? "main")
+        case .head, .now: tr("Not committed")
+        case .before: s.commits > 0 && (to.kind == .now || to.kind == .head) ? count("Last %lld commits", Int(s.commits)) : tr("From %@", from.name)
+        case .commit, .branch, .folder, .tag, .rev: tr("Since %@", from.name)
+        }
+        return end.map { "\(begin), \($0)" } ?? begin
+    }
+
+    /// The two lines of the first screen.
+    static func from(_ s: Snapshot) -> (title: String, detail: String) {
+        let base = s.base.map { "\($0.subject) · \(Words.ago($0.time))" } ?? ""
+        return switch s.from?.kind {
+        case .fork: (tr("The place this branch left %@", s.main ?? "main"), s.commits > 0 ? count("%lld commits since then", Int(s.commits)) : base)
+        case .head, .now, nil: (tr("The last commit"), base)
+        case .before: (count("The last %lld commits", Int(s.commits)), base.isEmpty ? "" : tr("after “%@”", base))
+        case .branch, .folder: (tr("The place where it parted with %@", s.from?.name ?? ""), base)
+        case .commit, .tag, .rev: (s.from?.name ?? "", base)
+        }
+    }
+
+    static func to(_ s: Snapshot) -> (title: String, detail: String) {
+        switch s.to?.kind {
+        case .now, .fork, nil: (tr("Now"), tr("with what is not committed yet"))
+        case .head: (tr("The last commit"), tr("without what is not committed yet"))
+        default: (s.to?.name ?? "", "")
+        }
+    }
+
+    /// A row of the palette, for the first point or the second.
+    static func row(_ i: PaletteItem, second: Bool, main: String?) -> (symbol: String, title: String, detail: String, right: String) {
+        let ago = i.time > 0 ? Words.ago(i.time) : ""
+        switch i.kind {
+        case .fork: return ("arrow.triangle.branch", tr("The whole branch"), i.count > 0 ? count("since it left main, %lld commits", Int(i.count)) : tr("since it left main"), i.name)
+        case .head:
+            return second ? ("smallcircle.filled.circle", tr("The last commit"), tr("without what is not committed yet"), "") : ("pencil", tr("What is not committed"), tr("after “%@”", i.name), "")
+        case .now: return ("pencil", tr("Now"), tr("with what is not committed yet"), "")
+        case .before: return ("smallcircle.filled.circle", i.name, i.count == 1 ? tr("the last commit") : count("the last %lld commits", Int(i.count)), ago)
+        case .commit: return ("smallcircle.filled.circle", i.name, tr("and nothing after it"), ago)
+        case .branch: return ("arrow.triangle.branch", i.name, second ? tr("its last commit") : tr("since the two parted"), ago)
+        case .folder: return ("folder", i.name, tr("as it is now in %@", Words.home(i.detail)), ago)
+        case .tag: return ("tag", i.name, "", ago)
+        case .rev: return ("smallcircle.filled.circle", i.name, i.detail, ago)
+        case nil: return ("doc", (i.name as String).split(separator: "/").last.map(String.init) ?? i.name, i.name.split(separator: "/").dropLast().joined(separator: "/"), i.changed ? tr("changed") : "")
+        }
+    }
+
+    static func trouble(_ t: Trouble, _ path: String) -> String {
+        switch t {
+        case .noGit: tr("Git isn’t installed. Apple’s command line tools have it.")
+        case .noFolder: tr("There is no folder %@", Words.home(path))
+        case .notARepository: tr("%@ is not a Git repository", Words.home(path))
+        case .noFork: tr("There is no main branch to compare with")
+        case let .noPoint(point): tr("%@ is no longer in the repository", point.name)
+        case let .failed(message): message
+        }
+    }
+}

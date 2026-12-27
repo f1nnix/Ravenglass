@@ -1,0 +1,34 @@
+open $SHOP
+light light
+shot light-start
+key return
+wait
+key j o
+wait
+key r
+shot light-old
+theme pine
+shot pine-light
+light dark
+shot pine-dark
+theme facets
+do chooseRange:
+wait
+shot points
+key down down return
+wait
+shot points-to
+key esc
+wait
+do goToFile:
+wait
+type ord
+shot files
+key esc
+wait
+key ]
+wait
+key f a
+shot gone
+size 480 360
+shot small

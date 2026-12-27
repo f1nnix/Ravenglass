@@ -1,0 +1,368 @@
+// The list of files. A row is told by its path, so whatever comes and goes
+// round it, the file that is read stays at its place on the screen.
+
+import AppKit
+import Islands
+import RavenglassRust
+
+struct TreeRow: Equatable {
+    var path, name: String
+    var depth: Int
+    var isFolder, isOpen, isChanged, isRead, isAgain, isPicked: Bool
+    var status: FileStatus?
+    var added, removed: Int
+
+    /// `ravenglass_ffi::packed::rows`
+    static func read(_ data: Data) -> [TreeRow] {
+        guard data.count >= 4 else { return [] }
+        let n = Int(data.prefix(4).numbers[0]), head = data.dropFirst(4).prefix(n * 28).numbers, text = data.startIndex + 4 + n * 28
+        return (0..<n).map { i in
+            let v = head[i * 7..<i * 7 + 7].map(Int.init), flags = v[6]
+            let path = data[text + v[0]..<text + v[0] + v[1]]
+            let status: FileStatus? = switch flags >> 8 {
+            case 1: .added
+            case 2: .modified
+            case 3: .deleted
+            case 4: .renamed
+            default: nil
+            }
+            return TreeRow(
+                path: String(decoding: path, as: UTF8.self), name: String(decoding: path.suffix(v[2]), as: UTF8.self), depth: v[3],
+                isFolder: flags & 1 != 0, isOpen: flags & 2 != 0, isChanged: flags & 4 != 0, isRead: flags & 8 != 0, isAgain: flags & 16 != 0, isPicked: flags & 32 != 0,
+                status: status, added: v[4], removed: v[5])
+        }
+    }
+}
+
+final class TreeView: NSView, PageEvents, Styled {
+    let scroll = PinnedScroll()
+    var onPick: (TreeRow) -> Void = { _ in }
+    var makeMenu: (TreeRow) -> NSMenu? = { _ in nil }
+
+    private(set) var rows: [TreeRow] = []
+    private var index: [String: Int] = [:]
+    private var layers: [String: RowLayer] = [:]
+    private var free: [RowLayer] = []
+    private let picked = CALayer(), hovered = CALayer(), texts = CALayer()
+    private var hover: String?
+    /// The row that was pressed: it is the one that stays.
+    private var hold: String?
+
+    private let row = Island.Row.height
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        addSubview(scroll)
+        for l in [picked, hovered, texts] {
+            l.anchorPoint = .zero
+            scroll.content.addSublayer(l)
+        }
+        for l in [picked, hovered] { (l.cornerRadius, l.isHidden) = (Island.Radius.row, true) }
+        scroll.page.events = self
+        scroll.tail = 8
+        scroll.onScroll = { [weak self] in
+            self?.tile()
+            self?.moved(at: self?.pointer)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.outline)
+        setAccessibilityLabel(tr("Files"))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ next: [TreeRow]) {
+        guard next != rows else { return }
+        let old = rows, oldIndex = index, before = scroll.offset
+        rows = next
+        index = Dictionary(next.indices.map { (next[$0].path, $0) }, uniquingKeysWith: { a, _ in a })
+        let seen = { (i: Int) in CGFloat(i) * self.row >= before - self.row / 2 && CGFloat(i + 1) * self.row <= before + self.scroll.view + self.row / 2 }
+        let isThere = { (p: String?) -> String? in
+            guard let p, let i = oldIndex[p], seen(i), self.index[p] != nil else { return nil }
+            return p
+        }
+        let first = max(0, Int((before / row).rounded(.up)))
+        let pin = isThere(hold) ?? isThere(old.first { $0.isPicked }?.path) ?? isThere(next.first { $0.isPicked }?.path) ?? old.dropFirst(first).first { isThere($0.path) != nil }?.path
+        hold = nil
+        let after = pin.map { before + CGFloat(index[$0]! - oldIndex[$0]!) * row } ?? min(max(before, 0), max(0, CGFloat(next.count) * row + scroll.tail - scroll.view))
+        // The same rows in the same places: only what they say has changed.
+        let soft = !old.isEmpty && !next.isEmpty
+        var was = layers
+        layers = [:]
+        Motion.still {
+            scroll.place(height: CGFloat(next.count) * row, offset: after)
+            let from = { (y: CGFloat, to: CGFloat) in min(max((y - before) - (to - after), -self.scroll.view), self.scroll.view) }
+            for i in visible {
+                let r = next[i], y = CGFloat(i) * row
+                if let l = was.removeValue(forKey: r.path) {
+                    let delta = from(l.position.y, y), turned = l.row?.isOpen != r.isOpen
+                    put(l, r, y)
+                    layers[r.path] = l
+                    if soft { Motion.move(l, from: delta) }
+                    if turned { l.turn(soft: soft) }
+                } else {
+                    let l = layer()
+                    put(l, r, y)
+                    l.turn(soft: false)
+                    layers[r.path] = l
+                    if soft, let o = oldIndex[r.path] { Motion.move(l, from: from(CGFloat(o) * row, y)) } else if soft { Motion.fadeIn(l) }
+                }
+            }
+            for (path, l) in was {
+                if soft, let i = index[path] {
+                    let delta = from(l.position.y, CGFloat(i) * row)
+                    l.position.y += after - before - delta
+                    Motion.move(l, from: delta) { [weak self] in self?.retire(l) }
+                } else {
+                    l.position.y += after - before
+                    if soft { Motion.remove(l) { [weak self] in self?.retire(l) } } else { retire(l) }
+                }
+            }
+        }
+        shade(before: before, after: after, soft: soft)
+        if let now = next.first(where: { $0.isPicked })?.path, now != old.first(where: { $0.isPicked })?.path { reveal(now) }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    /// Scrolls only as far as it must.
+    func reveal(_ path: String) {
+        guard let i = index[path], scroll.view > 0 else { return }
+        let y = CGFloat(i) * row, now = scroll.settled, margin = min(2 * row, scroll.view / 4)
+        let to = y < now + margin ? max(0, y - margin) : y + row > now + scroll.view - margin ? min(scroll.limit, y + row + margin - scroll.view) : now
+        if abs(to - now) > 0.5 { scroll.glide(to: to) }
+    }
+
+    /// The shade goes from one picked row to the next.
+    private func shade(before: CGFloat, after: CGFloat, soft: Bool) {
+        let to = rows.firstIndex { $0.isPicked }.map { CGFloat($0) * row }
+        Motion.still {
+            guard let to else { picked.isHidden = true; return }
+            let y = picked.position.y, was = picked.isHidden
+            (picked.position, picked.bounds.size, picked.isHidden) = (CGPoint(x: 0, y: to), CGSize(width: bounds.width, height: row), false)
+            if soft, !was { Motion.move(picked, from: (y - before) - (to - after)) } else if soft { Motion.fadeIn(picked) }
+        }
+        moved(at: pointer)
+    }
+
+    private var visible: Range<Int> {
+        let first = max(0, Int(scroll.offset / row) - 1), last = min(rows.count, Int((scroll.offset + scroll.view) / row) + 2)
+        return first < last ? first..<last : 0..<0
+    }
+
+    private func tile() {
+        Motion.still {
+            var next: [String: RowLayer] = [:], missing: [Int] = []
+            for i in visible {
+                if let l = layers.removeValue(forKey: rows[i].path) { next[rows[i].path] = l } else { missing.append(i) }
+            }
+            layers.values.forEach(retire)
+            for i in missing {
+                let l = layer()
+                put(l, rows[i], CGFloat(i) * row)
+                l.turn(soft: false)
+                next[rows[i].path] = l
+            }
+            layers = next
+        }
+    }
+
+    private func layer() -> RowLayer {
+        let l = free.popLast() ?? RowLayer()
+        l.removeAllAnimations()
+        l.row = nil
+        l.contentsScale = window?.backingScaleFactor ?? 2
+        texts.addSublayer(l)
+        return l
+    }
+
+    private func retire(_ l: RowLayer) {
+        guard l.superlayer != nil else { return }
+        l.removeAllAnimations()
+        l.removeFromSuperlayer()
+        if free.count < 60 { free.append(l) }
+    }
+
+    private func put(_ l: RowLayer, _ r: TreeRow, _ y: CGFloat) {
+        let size = CGSize(width: bounds.width, height: row)
+        l.position = CGPoint(x: 0, y: y)
+        // What didn't change is there, but not in the way.
+        l.opacity = r.isChanged || r.isPicked ? 1 : 0.45
+        if l.row != r || l.bounds.size != size {
+            (l.row, l.bounds.size) = (r, size)
+            l.setNeedsDisplay()
+        }
+    }
+
+    final class RowLayer: CALayer {
+        var row: TreeRow?
+        private let arrow = CAShapeLayer()
+
+        override init() {
+            super.init()
+            anchorPoint = .zero
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: -1.6, y: -3.4))
+            p.addLine(to: CGPoint(x: 1.8, y: 0))
+            p.addLine(to: CGPoint(x: -1.6, y: 3.4))
+            (arrow.path, arrow.fillColor, arrow.lineWidth, arrow.lineCap, arrow.lineJoin) = (p, nil, 1.5, .round, .round)
+            addSublayer(arrow)
+        }
+        override init(layer: Any) { super.init(layer: layer) }
+        required init?(coder: NSCoder) { fatalError() }
+
+        /// The arrow, to the side or down.
+        @MainActor func turn(soft: Bool) {
+            guard let row else { return }
+            Motion.still {
+                arrow.isHidden = !row.isFolder
+                arrow.position = CGPoint(x: Island.Row.arrow + 8 + CGFloat(row.depth) * Island.Row.indent, y: bounds.midY)
+                arrow.transform = CATransform3DMakeRotation(row.isOpen ? .pi / 2 : 0, 0, 0, 1)
+            }
+            if soft { Motion.move(arrow, "transform.rotation.z", from: row.isOpen ? -.pi / 2 : .pi / 2) }
+        }
+
+        override func draw(in ctx: CGContext) {
+            guard let row else { return }
+            MainActor.assumeIsolated {
+                arrow.strokeColor = Look.now.faint
+                paint(row, ctx)
+            }
+        }
+
+        @MainActor private func paint(_ r: TreeRow, _ ctx: CGContext) {
+            let look = Look.now, shift = CGFloat(r.depth) * Island.Row.indent, h = bounds.height
+            var right = bounds.width - Island.Row.count
+            if r.isFolder {
+                Symbols.draw(ctx, "folder", size: Island.Icon.row, colour: look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2 + shift, y: h / 2))
+            } else if let s = r.status {
+                let shades = s == .added ? look.added : s == .deleted ? look.removed : look.modified
+                ctx.setFillColor(r.isRead ? shades.bar.copy(alpha: 0.35)! : shades.bar)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: Island.Row.icon + Island.Row.iconBox / 2 + shift - 1.5, y: h / 2 - 7, width: 3, height: 14), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+                ctx.fillPath()
+                if r.isRead {
+                    Symbols.draw(ctx, "checkmark", size: Island.Icon.small, weight: .semibold, colour: look.dim, middle: CGPoint(x: right - 5, y: h / 2))
+                    right -= 18
+                } else if r.isAgain {
+                    ctx.setFillColor(look.accent)
+                    ctx.fillEllipse(in: CGRect(x: right - 8, y: h / 2 - 3, width: 6, height: 6))
+                    right -= 18
+                } else if r.added + r.removed > 0 {
+                    right -= CodePainter.words(ctx, (r.added + r.removed).formatted(), font: Island.Text.number.font, colour: look.faint, x: right, height: h, right: true) + 8
+                }
+            }
+            let x = Island.Row.label + shift
+            CodePainter.words(ctx, r.name, font: Island.Text.row.font, colour: r.isRead || r.status == .deleted ? look.dim : look.text, x: x, height: h, room: right - x, middle: !r.isFolder, strike: r.status == .deleted)
+        }
+    }
+
+    func restyle() {
+        Motion.still {
+            (picked.backgroundColor, hovered.backgroundColor) = (Look.now.row, Look.now.rowHover)
+        }
+        for l in layers.values { l.setNeedsDisplay() }
+    }
+
+    override func layout() {
+        super.layout()
+        let y = scroll.offset, isNew = scroll.frame.width != bounds.width
+        scroll.frame = bounds
+        scroll.place(height: CGFloat(rows.count) * row, offset: min(max(y, -scroll.above), max(0, y)))
+        if isNew { layers.values.forEach(retire); layers = [:] }
+        tile()
+        shade(before: 0, after: 0, soft: false)
+    }
+
+    // ----- the pointer --------------------------------------------------------------
+
+    private var pointer: NSPoint? {
+        guard let window else { return nil }
+        let p = scroll.page.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return scroll.page.visibleRect.contains(p) ? p : nil
+    }
+
+    private func row(at p: NSPoint) -> Int? {
+        let i = Int(((p.y - scroll.above) / row).rounded(.down))
+        return rows.indices.contains(i) ? i : nil
+    }
+
+    func down(_ e: NSEvent, at p: NSPoint) {
+        guard let i = row(at: p) else { return }
+        hold = rows[i].path
+        onPick(rows[i])
+    }
+
+    func dragged(_ e: NSEvent, at p: NSPoint) {}
+    func up(_ e: NSEvent, at p: NSPoint) {}
+
+    func moved(at p: NSPoint?) {
+        let i = p.flatMap(row), path = i.map { rows[$0].path }
+        Motion.still {
+            if let i {
+                (hovered.position, hovered.bounds.size, hovered.isHidden) = (CGPoint(x: 0, y: CGFloat(i) * row), CGSize(width: bounds.width, height: row), rows[i].isPicked)
+            } else {
+                hovered.isHidden = true
+            }
+        }
+        guard path != hover else { return }
+        hover = path
+        scroll.page.toolTip = i.map { i in
+            let r = rows[i], size = Words.size(r.added, r.removed)
+            return [r.path, size.isEmpty ? nil : size, r.isAgain ? tr("Changed since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
+        }
+    }
+
+    func menu(at p: NSPoint) -> NSMenu? { row(at: p).flatMap { makeMenu(rows[$0]) } }
+
+    // ----- VoiceOver -------------------------------------------------------------------
+
+    override func accessibilityChildren() -> [Any]? {
+        visible.map { i in
+            let r = rows[i], e = RowElement()
+            e.press = { [weak self] in self?.onPick(r) }
+            e.setAccessibilityRole(.row)
+            e.setAccessibilityParent(self)
+            let state = r.isFolder ? tr("Folder") : r.isRead ? tr("Read") : r.isAgain ? tr("Changed since you read it") : r.isChanged ? tr("Changed") : tr("Not changed")
+            e.setAccessibilityLabel("\(r.name), \(state)")
+            e.setAccessibilitySelected(r.isPicked)
+            e.setAccessibilityFrameInParentSpace(NSRect(x: 0, y: bounds.height - (CGFloat(i + 1) * row - scroll.offset), width: bounds.width, height: row))
+            return e
+        }
+    }
+
+    final class RowElement: NSAccessibilityElement {
+        var press: () -> Void = {}
+        override func accessibilityPerformPress() -> Bool { press(); return true }
+    }
+
+    /// For the self-check: where the rows are on the screen.
+    var picture: [String: CGFloat] {
+        Dictionary(uniqueKeysWithValues: visible.map { (rows[$0].path, CGFloat($0) * row - scroll.offset) })
+    }
+}
+
+/// The system's symbols, for layers.
+@MainActor enum Symbols {
+    private static var known: [String: NSImage] = [:]
+
+    static func image(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular, colour: CGColor? = nil) -> NSImage? {
+        let key = "\(name) \(size) \(weight.rawValue) \(colour?.components ?? [])"
+        if let i = known[key] { return i }
+        var c = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+        if let colour { c = c.applying(.init(paletteColors: [colour.ns])) }
+        let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(c)
+        known[key] = i
+        return i
+    }
+
+    static func draw(_ ctx: CGContext, _ name: String, size: CGFloat, weight: NSFont.Weight = .regular, colour: CGColor, middle: CGPoint) {
+        guard let i = image(name, size: size, weight: weight, colour: colour) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        i.draw(in: NSRect(x: (middle.x - i.size.width / 2).rounded(), y: middle.y - i.size.height / 2, width: i.size.width, height: i.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}

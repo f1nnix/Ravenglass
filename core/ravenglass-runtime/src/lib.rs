@@ -1,0 +1,252 @@
+//! Carries out what the core asks for: git, files, the watcher, the store.
+//!
+//! One thread, `ravenglass-core`, owns every call that changes the core, so
+//! events and answers are applied in one order. Everything that takes time
+//! runs on a few workers, which only send their answers back.
+
+pub mod blobs;
+pub mod git;
+mod list;
+mod range;
+mod store;
+mod watch;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crux_core::{Core, Request};
+use parking_lot::Mutex;
+use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, Points, Ravenglass, StoreOp, TimeOp, ViewModel, WatchOp};
+
+use crate::git::Git;
+use crate::store::Store;
+use crate::watch::Watching;
+
+/// The core has something new to draw. Called on the core's thread: hop to
+/// the interface's and return.
+pub trait Ui: Send + Sync + 'static {
+    fn render(&self);
+}
+
+type Task = Box<dyn FnOnce(&mut Rt) + Send>;
+type Job = Box<dyn FnOnce() + Send>;
+
+pub(crate) enum Msg {
+    Event(Event),
+    Task(Task),
+    Stop,
+}
+
+/// Loads are at most eight at a time, so two workers are always left for
+/// the listing.
+const WORKERS: usize = 10;
+
+pub struct Runtime {
+    core: Arc<Core<Ravenglass>>,
+    inbox: Sender<Msg>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Runtime {
+    /// `support`: the folder where reviews are kept.
+    pub fn start(support: PathBuf, ui: Arc<dyn Ui>) -> Runtime {
+        let core = Arc::new(Core::<Ravenglass>::new());
+        let (inbox, messages) = mpsc::channel();
+        let (jobs, waiting) = mpsc::channel::<Job>();
+        let waiting = Arc::new(Mutex::new(waiting));
+        for _ in 0..WORKERS {
+            let waiting = waiting.clone();
+            spawn("ravenglass-worker", libc::qos_class_t::QOS_CLASS_USER_INITIATED, move || {
+                loop {
+                    let job = waiting.lock().recv();
+                    let Ok(job) = job else { break };
+                    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                        log::error!("a worker panicked");
+                    }
+                }
+            });
+        }
+        let rt = Rt { core: core.clone(), ui, inbox: inbox.clone(), jobs, store: Store::new(support), git: None, watch: None, sleeping: Vec::new(), render: false };
+        let thread = spawn("ravenglass-core", libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, move || rt.run(&messages));
+        Runtime { core, inbox, thread: Mutex::new(thread) }
+    }
+
+    /// Hands an event to the core; returns at once.
+    pub fn send(&self, event: Event) {
+        let _ = self.inbox.send(Msg::Event(event));
+    }
+
+    pub fn view(&self) -> ViewModel {
+        self.core.view()
+    }
+
+    /// Writes down what is to be kept and stops.
+    pub fn shutdown(&self) {
+        let Some(thread) = self.thread.lock().take() else { return };
+        self.send(Event::Quitting);
+        let _ = self.inbox.send(Msg::Stop);
+        let _ = thread.join();
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn spawn(name: &str, class: libc::qos_class_t, body: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
+        // The reader waits for it: not behind what runs in the background.
+        unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
+        body();
+    });
+    thread.map_err(|e| log::error!("no thread: {e}")).ok()
+}
+
+/// What the core's thread owns.
+pub(crate) struct Rt {
+    core: Arc<Core<Ravenglass>>,
+    ui: Arc<dyn Ui>,
+    inbox: Sender<Msg>,
+    jobs: Sender<Job>,
+    store: Store,
+    git: Option<Arc<Git>>,
+    watch: Option<(Request<WatchOp>, Option<Watching>)>,
+    sleeping: Vec<(Instant, Request<TimeOp>)>,
+    render: bool,
+}
+
+impl Rt {
+    fn run(mut self, messages: &Receiver<Msg>) {
+        loop {
+            let due = self.sleeping.iter().map(|s| s.0).min();
+            let wait = due.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
+            let mut next = match messages.recv_timeout(wait) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            // One picture for all that is waiting.
+            for _ in 0..64 {
+                match next.take() {
+                    Some(Msg::Event(e)) => {
+                        let effects = self.core.process_event(e);
+                        self.carry_out(effects);
+                    }
+                    Some(Msg::Task(t)) => t(&mut self),
+                    Some(Msg::Stop) => return,
+                    None => break,
+                }
+                next = messages.try_recv().ok();
+            }
+            if let Some(m) = next {
+                let _ = self.inbox.send(m);
+            }
+            self.wake();
+            if std::mem::take(&mut self.render) {
+                self.ui.render();
+            }
+        }
+    }
+
+    fn wake(&mut self) {
+        let now = Instant::now();
+        while let Some(i) = self.sleeping.iter().position(|s| s.0 <= now) {
+            let mut request = self.sleeping.swap_remove(i).1;
+            let effects = self.core.resolve(&mut request, ()).unwrap_or_default();
+            self.carry_out(effects);
+        }
+    }
+
+    fn carry_out(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Render(_) => self.render = true,
+                Effect::Git(request) => self.git(request),
+                Effect::Watch(request) => {
+                    let watching = self.git.as_ref().and_then(|g| watch::start(g, self.inbox.clone()));
+                    self.watch = Some((request, watching));
+                }
+                Effect::Store(mut request) => {
+                    let out = match &request.operation {
+                        StoreOp::Load { root } => self.store.load(root),
+                        StoreOp::Save { root, text } => {
+                            self.store.save(root, text);
+                            None
+                        }
+                    };
+                    // A save is told, not asked: it takes no answer.
+                    if matches!(request.operation, StoreOp::Load { .. }) {
+                        let more = self.core.resolve(&mut request, out).unwrap_or_default();
+                        self.carry_out(more);
+                    }
+                }
+                Effect::Time(request) => {
+                    let at = Instant::now() + Duration::from_millis(request.operation.ms);
+                    self.sleeping.push((at, request));
+                }
+            }
+        }
+    }
+
+    fn git(&mut self, mut request: Request<GitOp>) {
+        let git = self.git.clone();
+        let inbox = self.inbox.clone();
+        let op = request.operation.clone();
+        let _ = self.jobs.send(Box::new(move || {
+            let (out, opened) = catch_unwind(AssertUnwindSafe(|| perform(op.clone(), git))).unwrap_or_else(|_| (failed(&op), None));
+            let _ = inbox.send(Msg::Task(Box::new(move |rt| {
+                if opened.is_some() {
+                    rt.watch = None;
+                    rt.git = opened;
+                }
+                let effects = rt.core.resolve(&mut request, out).unwrap_or_default();
+                rt.carry_out(effects);
+            })));
+        }));
+    }
+
+    /// The folder changed.
+    pub(crate) fn changed(&mut self) {
+        let Some((mut request, watching)) = self.watch.take() else { return };
+        let effects = self.core.resolve(&mut request, ()).unwrap_or_default();
+        self.watch = Some((request, watching));
+        self.carry_out(effects);
+    }
+}
+
+fn perform(op: GitOp, git: Option<Arc<Git>>) -> (GitOutput, Option<Arc<Git>>) {
+    if let GitOp::Open { path } = &op {
+        return match Git::open(path) {
+            Ok((git, repo)) => (GitOutput::Opened(Ok(repo)), Some(Arc::new(git))),
+            Err(e) => (GitOutput::Opened(Err(e)), None),
+        };
+    }
+    let Some(git) = git else { return (failed(&op), None) };
+    let out = match op {
+        GitOp::Open { .. } => failed(&op),
+        GitOp::Repo => GitOutput::Repo(git.repo()),
+        GitOp::List { range } => GitOutput::Listed(git.list(&range).map(Box::new)),
+        GitOp::Load { file } => GitOutput::Loaded(Box::new(git.load(&file))),
+        GitOp::Points => GitOutput::Points(git.points()),
+        GitOp::Resolve { rev } => GitOutput::Resolved(git.commit(&rev)),
+    };
+    (out, None)
+}
+
+fn failed(op: &GitOp) -> GitOutput {
+    let why = "Ravenglass failed".to_string();
+    match op {
+        GitOp::Open { .. } => GitOutput::Opened(Err(OpenError::Failed(why))),
+        GitOp::Repo => GitOutput::Repo(ravenglass_app::Repo::default()),
+        GitOp::List { .. } => GitOutput::Listed(Err(ListError::Failed(why))),
+        GitOp::Load { .. } => GitOutput::Loaded(Box::new(ravenglass_app::Loaded { doc: Arc::new(ravenglass_text::Doc::missing(why)), map: None })),
+        GitOp::Points => GitOutput::Points(Points::default()),
+        GitOp::Resolve { .. } => GitOutput::Resolved(None),
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "ravenglass-runtime"
+description = "Ravenglass's runtime: reads repositories, watches them, keeps the reviews"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ravenglass-app.workspace = true
+ravenglass-text.workspace = true
+crux_core.workspace = true
+libc = "0.2"
+log.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

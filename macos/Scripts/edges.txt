@@ -1,0 +1,74 @@
+# What isn't a usual branch with usual files.
+shot welcome
+cannot nextChange:
+open /nowhere
+expect stage failed
+shot no-folder
+open $SHOP/..
+expect stage failed
+expect trouble notARepository
+open $SHOP
+key return
+wait
+do toggleFold: Show Only Changes
+wait
+expect fold true
+do toggleFold: Show Whole Files
+wait
+do toggleAll: Show All Files
+wait
+do toggleAll: Show Only Changed Files
+wait
+do toggleRead: Mark as Read
+until read 1
+do toggleRead: Mark as Not Read
+until read 0
+do nextFile:
+until path Sources/Billing/Invoice.swift
+# Files that aren't texts, and strange ones.
+run printf '\0\1\2' > picture.bin; : > empty.txt; printf 'no end' > noend.txt; printf 'a\r\nb\r\n' > crlf.txt; ln -s empty.txt link; printf '\377\376caf\351\n' > latin.txt; chmod +x docs/README.md
+until changed 12
+wait
+do goToFile:
+wait
+type picture.bin
+wait
+key return
+until path picture.bin
+wait
+expect note Not a text 3 bytes
+cannot find:
+key ]
+wait
+print files
+do goToFile:
+wait
+type empty.txt
+wait
+key return
+until path empty.txt
+wait
+expect note An empty file 
+do goToFile:
+wait
+type README
+wait
+key return
+until path docs/README.md
+wait
+shot mode
+do goToFile:
+wait
+type latin.txt
+wait
+key return
+until path latin.txt
+wait
+shot latin
+# The file being read is deleted, then comes back.
+run mv latin.txt ../latin.txt
+until changed 11
+wait
+print path
+run mv ../latin.txt latin.txt
+until changed 12

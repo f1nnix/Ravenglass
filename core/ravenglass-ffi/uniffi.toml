@@ -1,0 +1,4 @@
+[bindings.swift]
+module_name = "RavenglassRust"
+ffi_module_name = "RavenglassRustFFI"
+ffi_module_filename = "RavenglassRustFFI"

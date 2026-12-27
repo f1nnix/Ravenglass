@@ -1,0 +1,32 @@
+[package]
+name = "ravenglass-ffi"
+description = "Ravenglass's core and runtime behind a UniFFI interface for the AppKit shell"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ravenglass_ffi"
+# The static library is linked into the app (build-apple.sh), the rlib is
+# for the tests and for the generator below.
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+# Writes the Swift side from the built library, so the two always match.
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi-bindgen-swift.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+ravenglass-text.workspace = true
+ravenglass-app.workspace = true
+ravenglass-runtime.workspace = true
+uniffi = "0.32"
+log.workspace = true
+memchr.workspace = true
+parking_lot.workspace = true
+env_logger = { version = "0.11", default-features = false }

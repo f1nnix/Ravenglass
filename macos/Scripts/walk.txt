@@ -1,0 +1,92 @@
+# The whole review with one key, without going back to the list.
+open $SHOP
+key return
+wait
+expect path Sources/Billing/DiscountRule.swift
+key j
+until path Sources/Billing/Invoice.swift
+wait
+expect current 0
+key j j j j j j
+wait
+expect current 6
+key j
+until path Sources/Billing/Tax.swift
+wait
+key j
+until path Sources/Orders/Order.swift
+wait
+key k
+until path Sources/Billing/Tax.swift
+wait
+key j
+until path Sources/Orders/Order.swift
+wait
+key ]
+until path Tests/OrderFlowTests.swift
+wait
+key j j j
+wait
+expect path Tests/OrderFlowTests.swift
+shot end
+do goBack:
+until path Sources/Orders/Order.swift
+# Each is marked as read, and the next unread one opens.
+wait
+key return
+until read 1
+wait
+key return
+until read 2
+wait
+key return
+until read 3
+wait
+key return
+until read 4
+wait
+key return
+until read 5
+wait
+shot all-read
+# Another range: only what isn't committed.
+do chooseRange:
+wait
+key down
+wait
+key return
+wait
+key return
+wait
+expect from head
+expect changed 4
+shot uncommitted
+# Text is selected and found.
+do goToFile:
+wait
+type invoice
+key return
+until path Sources/Billing/Invoice.swift
+wait
+hold
+do find:
+wait
+held line 12
+type limit
+wait
+shot find
+key return return
+wait
+hold
+key esc
+wait
+held line 12
+key space
+wait
+do goToFile:
+wait
+type ord
+wait
+shot files
+key esc
+wait

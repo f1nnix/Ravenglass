@@ -1,0 +1,941 @@
+//! The review: opening a folder, listing what changed, loading the files,
+//! walking through them, and what was read.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+
+use ravenglass_text::{Doc, Facts, GONE, Hunk, Kind, map_lines};
+
+use crate::ops::*;
+use crate::points::{self, PointKind, PointRow};
+use crate::saved::{Place, Review, Saved};
+use crate::tree::Tree;
+use crate::view::{PaletteRow, TreeRow};
+use crate::{Event, Nap, Out, PaletteInput, Reply, fuzzy};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// No folder.
+    #[default]
+    Empty,
+    Opening,
+    Failed(OpenError),
+    /// The range is proposed, the reader hasn't agreed yet.
+    Proposal,
+    Review,
+}
+
+/// What of the open file is on the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// The first and the last line seen.
+    pub top: u32,
+    pub bottom: u32,
+    /// How much of the first line is hidden, in points.
+    pub shift: f32,
+}
+
+/// Where the shell scrolls to, each time `serial` changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reveal {
+    pub serial: u64,
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Target {
+    #[default]
+    Top,
+    Change(u32),
+    Place { line: u32, shift: f32 },
+}
+
+/// Something to say that can't be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toast {
+    /// That was the last change; so many files aren't read.
+    End { unread: u32 },
+    AllRead,
+}
+
+/// Where a file is to be opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Want {
+    /// Where it was left, or its first change.
+    Left,
+    First,
+    Last,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct File {
+    /// What `facts` and `doc` were made of.
+    pub loaded: Option<Change>,
+    pub facts: Option<Facts>,
+    pub doc: Option<Arc<Doc>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Open {
+    pub path: Arc<str>,
+    /// `None`: it is being read.
+    pub doc: Option<Arc<Doc>>,
+    pub current: Option<u32>,
+    /// Changes whose old code is shown.
+    pub old: BTreeSet<u32>,
+    /// Folded places that were opened, by the change after them.
+    pub gaps: BTreeSet<u32>,
+    want: Want,
+    /// The screen is on its way to `current`: until it is said to be
+    /// somewhere, that is where the reader is.
+    going: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Palette {
+    pub files: bool,
+    pub from: Option<PointRow>,
+    pub query: String,
+    pub rows: Arc<Vec<PaletteRow>>,
+    typed: Option<Commit>,
+}
+
+#[derive(Default)]
+pub struct Model {
+    pub phase: Phase,
+    pub repo: Option<Repo>,
+    pub range: Option<Range>,
+    pub listing: Option<Arc<Listing>>,
+    pub error: Option<ListError>,
+    pub files: HashMap<Arc<str>, File>,
+    pub open: Option<Open>,
+    pub reveal: Reveal,
+    pub fold: bool,
+    pub all: bool,
+    pub read: BTreeMap<String, u64>,
+    pub again: BTreeSet<String>,
+    pub rows: Arc<Vec<TreeRow>>,
+    pub palette: Option<Palette>,
+    pub toast: Option<(u64, Toast)>,
+
+    path: String,
+    /// What the next listing is of; `range` once it came.
+    asked: Option<Range>,
+    /// Ranges to try while the reader hasn't agreed to one.
+    proposals: VecDeque<Range>,
+    nothing: Option<(Range, Box<Listing>)>,
+    /// Answers with another number are of a folder or a range left behind.
+    serial: u64,
+    count: u64,
+    listing_now: bool,
+    list_again: bool,
+    queue: VecDeque<Arc<str>>,
+    loading: usize,
+    weight: usize,
+    folders: BTreeMap<String, bool>,
+    places: BTreeMap<String, Place>,
+    back: Vec<Arc<str>>,
+    points: Option<Points>,
+    saved: Saved,
+    last_saved: String,
+    nap: bool,
+    stale: bool,
+}
+
+/// Files read at once.
+const LOADS: usize = 8;
+/// Documents kept in memory; past this only their facts are.
+const WEIGHT: usize = 256 << 20;
+
+impl Model {
+    pub fn update(&mut self, event: Event, out: &mut Out) {
+        match event {
+            Event::Open { path, range } => self.open_folder(path, range, out),
+            Event::Begin => {
+                if self.phase == Phase::Proposal && self.listing.is_some() {
+                    self.phase = Phase::Review;
+                    self.proposals.clear();
+                    self.start(out);
+                    self.touch(out);
+                }
+            }
+            Event::SetRange(range) => self.set_range(range, out),
+            Event::Refresh => self.list(out),
+            Event::Quitting => self.save(out),
+            Event::Select(path) => {
+                if self.phase == Phase::Proposal {
+                    self.phase = Phase::Review;
+                    self.proposals.clear();
+                }
+                self.show(&path, Want::Left, true, out);
+            }
+            Event::Step { forward, seen } => self.step(forward, seen, out),
+            Event::StepFile { forward } => {
+                if let Some(path) = self.neighbour(forward) {
+                    self.show(&path, Want::Left, true, out);
+                }
+            }
+            Event::Back => {
+                while let Some(path) = self.back.pop() {
+                    if self.open.as_ref().is_none_or(|o| o.path != path) && self.exists(&path) {
+                        self.show(&path, Want::Left, false, out);
+                        break;
+                    }
+                }
+            }
+            Event::Scrolled { doc, seen } => self.scrolled(doc, seen, out),
+            Event::ToggleOld(which) => self.toggle_old(which),
+            Event::ToggleOldAll => {
+                let Some((open, doc)) = self.opened() else { return };
+                let all: BTreeSet<u32> = (0..).zip(&doc.hunks).filter(|(_, h)| !h.old.is_empty()).map(|(i, _)| i).collect();
+                open.old = if open.old.is_superset(&all) && !doc.new.text.is_empty() { BTreeSet::new() } else { all };
+            }
+            Event::SetFold(fold) => {
+                self.fold = fold;
+                if let Some(open) = &mut self.open {
+                    open.gaps.clear();
+                }
+                self.touch(out);
+            }
+            Event::OpenGap(n) => {
+                if let Some(open) = &mut self.open {
+                    open.gaps.insert(n);
+                }
+            }
+            Event::ShowAll(all) => {
+                self.all = all;
+                self.stale = true;
+                self.touch(out);
+            }
+            Event::ToggleFolder(path) => {
+                if let Some(row) = self.rows.iter().find(|r| *r.path == *path && r.folder) {
+                    self.folders.insert(path, !row.open);
+                    self.stale = true;
+                }
+            }
+            Event::SetRead { path, read } => {
+                self.set_read(&path, read);
+                self.touch(out);
+            }
+            Event::ReadAndNext => self.read_and_next(out),
+            Event::Palette(input) => self.palette(input, out),
+            Event::Shell(reply) => self.answer(*reply, out),
+        }
+        if std::mem::take(&mut self.stale) {
+            self.rebuild_rows();
+        }
+    }
+
+    fn answer(&mut self, reply: Reply, out: &mut Out) {
+        match reply {
+            Reply::Opened { serial, result } if serial == self.serial => match result {
+                Ok(repo) => {
+                    out.load(serial, repo.root.clone());
+                    self.repo = Some(repo);
+                }
+                Err(e) => self.phase = Phase::Failed(e),
+            },
+            Reply::Repo { serial, repo } if serial == self.serial => self.restart(repo, out),
+            Reply::Kept { serial, text } if serial == self.serial => self.kept(text.as_deref(), out),
+            Reply::Listed { serial, range, result } if serial == self.serial => self.listed(range, result, out),
+            Reply::Loaded { serial, file, loaded } if serial == self.serial => self.loaded(file, loaded, out),
+            Reply::Points { serial, points } if serial == self.serial => {
+                self.points = Some(points);
+                self.fill_palette();
+            }
+            Reply::Resolved { query, commit } => {
+                if let Some(p) = self.palette.as_mut().filter(|p| !p.files && p.query == query) {
+                    p.typed = commit;
+                    self.fill_palette();
+                }
+            }
+            Reply::Changed => self.list(out),
+            Reply::Slept(Nap::Save) => {
+                self.nap = false;
+                self.save(out);
+            }
+            Reply::Slept(Nap::List) => {
+                self.listing_now = false;
+                self.list(out);
+            }
+            _ => {}
+        }
+    }
+
+    // ----- a folder and what of it is compared --------------------------------
+
+    fn open_folder(&mut self, path: String, range: Option<Range>, out: &mut Out) {
+        self.save(out);
+        self.count += 1;
+        *self = Model { phase: Phase::Opening, path: path.clone(), asked: range, serial: self.count, count: self.count, reveal: self.reveal, nap: self.nap, ..Model::default() };
+        let serial = self.serial;
+        out.git(GitOp::Open { path }, move |o| match o {
+            GitOutput::Opened(result) => Some(Reply::Opened { serial, result }),
+            _ => None,
+        });
+    }
+
+    /// The folder's kept reviews are here: go on with the last one of this
+    /// branch, or propose one.
+    fn kept(&mut self, text: Option<&str>, out: &mut Out) {
+        let Some(repo) = self.repo.clone() else { return };
+        self.saved = Saved::parse(&repo.root, text);
+        out.watch(WatchOp);
+        self.propose(out);
+    }
+
+    /// Goes on with the last review of the branch, or proposes one.
+    fn propose(&mut self, out: &mut Out) {
+        let Some(repo) = self.repo.clone() else { return };
+        let last = self.saved.find(repo.branch.as_deref(), None).map(|r| r.range.clone());
+        match self.asked.clone().or(last) {
+            Some(range) => {
+                self.phase = Phase::Review;
+                self.asked = Some(range);
+            }
+            None => {
+                self.phase = Phase::Proposal;
+                self.proposals.push_back(Range::new(Point::Fork, Point::Now));
+                self.proposals.push_back(Range::new(Point::Head, Point::Now));
+                if let Some(head) = repo.head {
+                    self.proposals.push_back(Range::new(Point::Before(head), Point::Now));
+                }
+                self.asked = self.proposals.pop_front();
+            }
+        }
+        self.list(out);
+        self.ask_points(out);
+    }
+
+    /// The folder is on another branch: on with that one's review. If it has
+    /// none, the one that is under way goes on as long as there is something
+    /// to read in it, with the marks: they are of what the files contain.
+    fn moved(&mut self, range: Range, listing: Listing, out: &mut Out) {
+        let known = self.saved.find(listing.repo.branch.as_deref(), None).is_some();
+        if !known && self.phase == Phase::Review && !listing.changes.is_empty() {
+            self.save(out);
+            self.take(range, listing, out);
+            self.touch(out);
+        } else {
+            self.restart(listing.repo, out);
+        }
+    }
+
+    /// As if the folder was opened anew, but what is on the screen stays
+    /// there until the new list comes.
+    fn restart(&mut self, repo: Repo, out: &mut Out) {
+        self.save(out);
+        self.count += 1;
+        let old = std::mem::take(self);
+        *self = Model {
+            repo: Some(repo),
+            serial: old.count,
+            count: old.count,
+            reveal: old.reveal,
+            rows: old.rows,
+            toast: old.toast,
+            path: old.path,
+            saved: old.saved,
+            last_saved: old.last_saved,
+            nap: old.nap,
+            ..Model::default()
+        };
+        self.propose(out);
+    }
+
+    fn set_range(&mut self, range: Range, out: &mut Out) {
+        if self.repo.is_none() {
+            return;
+        }
+        self.save(out);
+        self.phase = Phase::Review;
+        self.proposals.clear();
+        self.asked = Some(range);
+        self.count += 1;
+        self.serial = self.count;
+        (self.listing_now, self.loading) = (false, 0);
+        self.queue.clear();
+        self.list(out);
+    }
+
+    fn list(&mut self, out: &mut Out) {
+        let Some(range) = self.asked.clone().filter(|_| self.repo.is_some()) else { return };
+        if self.listing_now {
+            self.list_again = true;
+            return;
+        }
+        self.listing_now = true;
+        self.list_again = false;
+        let serial = self.serial;
+        out.git(GitOp::List { range: range.clone() }, move |o| match o {
+            GitOutput::Listed(result) => Some(Reply::Listed { serial, range, result }),
+            _ => None,
+        });
+    }
+
+    fn listed(&mut self, range: Range, result: Result<Box<Listing>, ListError>, out: &mut Out) {
+        self.listing_now = false;
+        if self.phase == Phase::Proposal && self.listing.is_none() {
+            // The first proposal with something in it.
+            let empty = match &result {
+                Ok(l) => l.changes.is_empty(),
+                Err(_) => true,
+            };
+            if empty {
+                if let (Ok(l), None) = (result, &self.nothing) {
+                    self.nothing = Some((range, l));
+                }
+                if let Some(next) = self.proposals.pop_front() {
+                    self.asked = Some(next);
+                    return self.list(out);
+                }
+                match self.nothing.take() {
+                    Some((range, l)) => {
+                        self.asked = Some(range.clone());
+                        self.take(range, *l, out);
+                    }
+                    None => self.error = Some(ListError::NoFork),
+                }
+                return;
+            }
+        }
+        match result {
+            Ok(l) if self.listing.is_some() && self.repo.as_ref().is_some_and(|r| r.branch != l.repo.branch) => return self.moved(range, *l, out),
+            Ok(l) => {
+                self.error = None;
+                self.take(range, *l, out);
+            }
+            // The folder is on main now.
+            Err(ListError::NoFork) if self.range.as_ref() == Some(&range) && self.listing.is_some() => {
+                let serial = self.serial;
+                return out.git(GitOp::Repo, move |o| match o {
+                    GitOutput::Repo(repo) => Some(Reply::Repo { serial, repo }),
+                    _ => None,
+                });
+            }
+            // While the agent rebases, git may not know where it is for a
+            // moment. What is on the screen stays.
+            Err(_) if self.range.as_ref() == Some(&range) && self.listing.is_some() => self.list_again = false,
+            Err(e) => self.error = Some(e),
+        }
+        if self.list_again {
+            self.listing_now = true;
+            out.sleep(150, Nap::List);
+        }
+    }
+
+    /// A new listing takes the place of the one before.
+    fn take(&mut self, range: Range, listing: Listing, out: &mut Out) {
+        if self.range.as_ref() != Some(&range) {
+            let kept = self.saved.find(listing.repo.branch.as_deref(), Some(&range)).cloned();
+            self.files.clear();
+            self.weight = 0;
+            self.back.clear();
+            match kept {
+                Some(r) => {
+                    self.read = r.read;
+                    self.again = r.again.into_iter().collect();
+                    self.places = r.places;
+                    (self.all, self.fold) = (r.all, r.fold);
+                    self.open = None;
+                    if let Some(path) = r.open.filter(|_| self.phase == Phase::Review) {
+                        self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), want: Want::Left, going: false });
+                    }
+                }
+                None => {
+                    self.read.clear();
+                    self.again.clear();
+                    self.places.clear();
+                    self.open = None;
+                }
+            }
+            self.range = Some(range);
+        }
+        self.repo = Some(listing.repo.clone());
+        let listing = Arc::new(listing);
+        self.listing = Some(listing.clone());
+        let mut files = HashMap::with_capacity(listing.changes.len());
+        self.queue.clear();
+        for change in listing.changes.iter() {
+            let file = self.files.remove(&change.path).unwrap_or_default();
+            if file.loaded.as_ref() != Some(change) {
+                self.queue.push_back(change.path.clone());
+            }
+            files.insert(change.path.clone(), file);
+        }
+        self.files = files;
+        self.weight = self.files.values().filter_map(|f| f.doc.as_ref()).map(|d| d.weight()).sum();
+        self.stale = true;
+        match self.open.as_ref().map(|o| o.path.clone()) {
+            Some(path) if self.exists(&path) => self.fetch(&path, out),
+            // A file that was new and is gone again has nothing to show.
+            Some(_) => {
+                let next = self.open.take().and_then(|o| self.near(&o.path));
+                match next {
+                    Some(path) => self.show(&path, Want::Left, false, out),
+                    None => self.start(out),
+                }
+            }
+            None if self.phase == Phase::Review => self.start(out),
+            None => {}
+        }
+        self.pump(out);
+        self.fill_palette();
+    }
+
+    /// Opens the first file that isn't read, or the first one.
+    fn start(&mut self, out: &mut Out) {
+        let Some(listing) = &self.listing else { return };
+        let first = listing.changes.iter().find(|c| !self.read.contains_key(&*c.path)).or(listing.changes.first()).map(|c| c.path.clone());
+        if let Some(path) = first {
+            self.show(&path, Want::Left, false, out);
+        }
+    }
+
+    // ----- loading ----------------------------------------------------------------
+
+    pub fn change(&self, path: &str) -> Option<&Change> {
+        let listing = self.listing.as_ref()?;
+        let node = listing.tree.find(path)?;
+        listing.changes.get(listing.tree.nodes[node as usize].change? as usize)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.listing.as_ref().is_some_and(|l| l.tree.find(path).is_some())
+    }
+
+    /// Reads a file now, before those that wait.
+    fn fetch(&mut self, path: &Arc<str>, out: &mut Out) {
+        let change = self.change(path).cloned();
+        let fresh = change.is_some() && self.files.get(path).is_some_and(|f| f.loaded == change && f.doc.is_some());
+        if fresh {
+            return;
+        }
+        self.queue.retain(|p| p != path);
+        self.request(path.clone(), change, out);
+    }
+
+    fn pump(&mut self, out: &mut Out) {
+        while self.loading < LOADS {
+            let Some(path) = self.queue.pop_front() else { break };
+            let change = self.change(&path).cloned();
+            self.request(path, change, out);
+        }
+    }
+
+    fn request(&mut self, path: Arc<str>, change: Option<Change>, out: &mut Out) {
+        let before = self.open.as_ref().filter(|o| o.path == path).and_then(|o| o.doc.clone());
+        let file = Wanted { path, change, before };
+        let serial = self.serial;
+        self.loading += 1;
+        out.git(GitOp::Load { file: file.clone() }, move |o| match o {
+            GitOutput::Loaded(loaded) => Some(Reply::Loaded { serial, file, loaded: *loaded }),
+            _ => None,
+        });
+    }
+
+    fn loaded(&mut self, file: Wanted, loaded: Loaded, out: &mut Out) {
+        self.loading = self.loading.saturating_sub(1);
+        let path = file.path.clone();
+        // It changed again meanwhile: the newer answer is on its way.
+        if self.change(&path) == file.change.as_ref() {
+            let facts = loaded.doc.facts;
+            if file.change.is_some() {
+                if self.read.get(&*path).is_some_and(|hash| *hash != facts.hash) {
+                    self.read.remove(&*path);
+                    self.again.insert(path.to_string());
+                    self.touch(out);
+                }
+                self.weight += loaded.doc.weight();
+                let keep = self.weight < WEIGHT || self.open.as_ref().is_some_and(|o| o.path == path);
+                self.files.insert(path.clone(), File { loaded: file.change.clone(), facts: Some(facts), doc: keep.then(|| loaded.doc.clone()) });
+                self.stale = true;
+            }
+            if self.open.as_ref().is_some_and(|o| o.path == path) {
+                self.replace(loaded.doc, file.before, loaded.map);
+            }
+        }
+        self.pump(out);
+    }
+
+    /// The open file has a new text. The reader stays where they are: the
+    /// shell keeps the lines in place, this keeps what was opened open.
+    fn replace(&mut self, doc: Arc<Doc>, before: Option<Arc<Doc>>, map: Option<Vec<u32>>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(was) = open.doc.replace(doc.clone()) else { return self.arrive() };
+        if was.id == doc.id {
+            return;
+        }
+        if was.kind == doc.kind && was.old.text == doc.old.text && was.new.text == doc.new.text && was.hunks == doc.hunks {
+            open.doc = Some(was.clone());
+            if let Some(f) = self.files.get_mut(&open.path).filter(|f| f.doc.is_some()) {
+                f.doc = Some(was);
+            }
+            return;
+        }
+        let map = map.filter(|_| before.is_some_and(|b| b.id == was.id)).unwrap_or_else(|| map_lines(&was.new.text, &doc.new.text));
+        let follow = |i: u32| was.hunks.get(i as usize).and_then(|h| follow(h, &map, &doc));
+        let current = open.current.and_then(|i| follow(i).or_else(|| (!doc.hunks.is_empty()).then(|| i.min(doc.hunks.len() as u32 - 1))));
+        open.current = current.or_else(|| (!doc.hunks.is_empty()).then_some(0));
+        open.old = open.old.iter().filter_map(|i| follow(*i)).filter(|i| !doc.hunks[*i as usize].old.is_empty()).collect();
+        if doc.new.text.is_empty() && !doc.hunks.is_empty() {
+            open.old.insert(0);
+        }
+        open.gaps = open.gaps.iter().filter_map(|g| {
+            let from = if *g == 0 { 0 } else { was.hunks.get(*g as usize - 1)?.new.end };
+            let line = (from..map.len() as u32).map(|l| map[l as usize]).find(|l| *l != GONE)?;
+            Some(doc.hunks.iter().take_while(|h| h.new.start <= line).count() as u32)
+        }).collect();
+    }
+
+    /// The open file's text came: go to where it was wanted.
+    fn arrive(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let Some(doc) = &open.doc else { return };
+        let last = (doc.hunks.len() as u32).checked_sub(1);
+        if doc.new.text.is_empty() && last.is_some() {
+            open.old.insert(0);
+        }
+        let place = self.places.get(&*open.path).filter(|p| open.want == Want::Left && p.line < doc.new.text.len().max(1) as u32);
+        let target = match (place, last) {
+            (Some(p), _) => {
+                open.current = p.change.filter(|c| Some(*c) <= last).or(last.map(|_| 0));
+                Target::Place { line: p.line, shift: p.shift }
+            }
+            (None, Some(last)) => {
+                let i = if open.want == Want::Last { last } else { 0 };
+                (open.current, open.going) = (Some(i), true);
+                Target::Change(i)
+            }
+            (None, None) => Target::Top,
+        };
+        self.reveal = Reveal { serial: self.reveal.serial + 1, target };
+    }
+
+    // ----- walking ------------------------------------------------------------------
+
+    fn show(&mut self, path: &str, want: Want, remember: bool, out: &mut Out) {
+        let Some(listing) = self.listing.clone() else { return };
+        let Some(node) = listing.tree.find(path) else { return };
+        if self.open.as_ref().is_some_and(|o| *o.path == *path && o.doc.is_some()) && want == Want::Left {
+            return;
+        }
+        let path = listing.tree.nodes[node as usize].path.clone();
+        if let Some(open) = self.open.as_ref().filter(|o| remember && o.path != path) {
+            self.back.push(open.path.clone());
+            let extra = self.back.len().saturating_sub(100);
+            self.back.drain(..extra);
+        }
+        // Its folders are open, and stay so when it is left.
+        for folder in listing.tree.folders_of(node) {
+            let folder = &listing.tree.nodes[folder as usize];
+            if self.all || self.folders.get(&*folder.path) == Some(&false) {
+                self.folders.insert(folder.path.to_string(), true);
+            }
+        }
+        let change = self.change(&path);
+        let doc = change.and_then(|_| self.files.get(&path)?.doc.clone());
+        let arrived = doc.is_some();
+        self.open = Some(Open { path: path.clone(), doc, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), want, going: false });
+        if arrived {
+            self.arrive();
+        }
+        self.fetch(&path, out);
+        self.stale = true;
+        self.touch(out);
+    }
+
+    /// The open file and its document.
+    fn opened(&mut self) -> Option<(&mut Open, Arc<Doc>)> {
+        let open = self.open.as_mut()?;
+        let doc = open.doc.clone()?;
+        Some((open, doc))
+    }
+
+    fn step(&mut self, forward: bool, seen: Seen, out: &mut Out) {
+        if self.phase == Phase::Proposal {
+            return self.update(Event::Begin, out);
+        }
+        let mut next = None;
+        if let Some((open, doc)) = self.opened() {
+            let hunks = &doc.hunks;
+            let here = open.current.filter(|c| hunks.get(*c as usize).is_some_and(|h| open.going || is_seen(h, seen)));
+            next = match (here, forward) {
+                (Some(c), true) => (c as usize + 1 < hunks.len()).then_some(c as usize + 1),
+                (Some(c), false) => (c as usize).checked_sub(1),
+                // The reader scrolled away from it: go on from what is seen.
+                (None, true) => hunks.iter().position(|h| h.new.start >= seen.top),
+                (None, false) => hunks.iter().rposition(|h| h.new.start < seen.top),
+            };
+            if let Some(i) = next {
+                (open.current, open.going) = (Some(i as u32), true);
+            }
+        }
+        if let Some(i) = next {
+            self.reveal = Reveal { serial: self.reveal.serial + 1, target: Target::Change(i as u32) };
+        } else if let Some(path) = self.neighbour(forward) {
+            self.show(&path, if forward { Want::First } else { Want::Last }, true, out);
+        } else if forward && self.listing.is_some() {
+            let unread = self.listing.as_ref().map_or(0, |l| l.changes.iter().filter(|c| !self.read.contains_key(&*c.path)).count() as u32);
+            self.say(if unread == 0 { Toast::AllRead } else { Toast::End { unread } });
+        }
+    }
+
+    /// The changed file after the open one, or before it.
+    fn neighbour(&self, forward: bool) -> Option<Arc<str>> {
+        let listing = self.listing.as_ref()?;
+        let Some(open) = &self.open else { return listing.changes.first().map(|c| c.path.clone()) };
+        let here = listing.tree.find(&open.path)?;
+        // Nodes are numbered in the order they are shown.
+        let at = |c: &&Change| listing.tree.find(&c.path);
+        let found = if forward { listing.changes.iter().find(|c| at(c) > Some(here)) } else { listing.changes.iter().rev().find(|c| at(c) < Some(here)) };
+        found.map(|c| c.path.clone())
+    }
+
+    /// The changed file closest to a path that is gone.
+    fn near(&self, path: &str) -> Option<Arc<str>> {
+        let changes = &self.listing.as_ref()?.changes;
+        let common = |c: &Change| c.path.bytes().zip(path.bytes()).take_while(|(a, b)| a == b).count();
+        changes.iter().rev().max_by_key(|c| common(c)).map(|c| c.path.clone())
+    }
+
+    fn scrolled(&mut self, id: u64, seen: Seen, out: &mut Out) {
+        let Some((open, doc)) = self.opened() else { return };
+        if doc.id != id {
+            return;
+        }
+        open.going = false;
+        if open.current.is_none_or(|c| !doc.hunks.get(c as usize).is_some_and(|h| is_seen(h, seen)))
+            && let Some(i) = doc.hunks.iter().position(|h| is_seen(h, seen))
+        {
+            open.current = Some(i as u32);
+        }
+        let (path, place) = (open.path.to_string(), Place { line: seen.top, shift: seen.shift, change: open.current });
+        if self.places.insert(path, place) != Some(place) {
+            self.touch(out);
+        }
+    }
+
+    fn toggle_old(&mut self, which: Option<u32>) {
+        let Some((open, doc)) = self.opened() else { return };
+        let Some(i) = which.or(open.current) else { return };
+        if doc.new.text.is_empty() || doc.hunks.get(i as usize).is_none_or(|h| h.old.is_empty()) {
+            return;
+        }
+        open.current = Some(i);
+        if !open.old.remove(&i) {
+            open.old.insert(i);
+        }
+    }
+
+    // ----- what was read ----------------------------------------------------------
+
+    fn set_read(&mut self, path: &str, read: bool) {
+        let Some(facts) = self.files.get(path).and_then(|f| f.facts) else { return };
+        if read {
+            self.read.insert(path.into(), facts.hash);
+        } else {
+            self.read.remove(path);
+        }
+        self.again.remove(path);
+        self.stale = true;
+    }
+
+    fn read_and_next(&mut self, out: &mut Out) {
+        if self.phase == Phase::Proposal {
+            return self.update(Event::Begin, out);
+        }
+        let (Some(listing), Some(open)) = (self.listing.clone(), self.open.as_ref().map(|o| o.path.clone())) else { return };
+        self.set_read(&open, true);
+        self.touch(out);
+        let here = listing.tree.find(&open);
+        let after = listing.changes.iter().position(|c| listing.tree.find(&c.path) > here).unwrap_or(0);
+        let next = listing.changes[after..].iter().chain(&listing.changes[..after]).find(|c| !self.read.contains_key(&*c.path));
+        match next.map(|c| c.path.clone()) {
+            Some(path) => self.show(&path, Want::Left, true, out),
+            None => self.say(Toast::AllRead),
+        }
+    }
+
+    fn say(&mut self, toast: Toast) {
+        self.count += 1;
+        self.toast = Some((self.count, toast));
+    }
+
+    // ----- the palette ---------------------------------------------------------------
+
+    fn ask_points(&mut self, out: &mut Out) {
+        let serial = self.serial;
+        out.git(GitOp::Points, move |o| match o {
+            GitOutput::Points(points) => Some(Reply::Points { serial, points }),
+            _ => None,
+        });
+    }
+
+    fn palette(&mut self, input: PaletteInput, out: &mut Out) {
+        let fresh = |files, from| Palette { files, from, query: String::new(), rows: Arc::default(), typed: None };
+        match input {
+            PaletteInput::Files => self.palette = self.listing.is_some().then(|| fresh(true, None)),
+            PaletteInput::Points => {
+                if self.repo.is_some() {
+                    self.palette = Some(fresh(false, None));
+                    self.ask_points(out);
+                }
+            }
+            PaletteInput::Back => {
+                if let Some(p) = self.palette.as_mut().filter(|p| p.from.is_some()) {
+                    *p = fresh(false, None);
+                }
+            }
+            PaletteInput::Close => self.palette = None,
+            PaletteInput::Query(query) => {
+                let Some(p) = &mut self.palette else { return };
+                p.typed = None;
+                // A revision that is in no list: a short id, `HEAD~3`.
+                if !p.files && query.trim().len() >= 4 {
+                    let (rev, asked) = (query.trim().to_string(), query.clone());
+                    out.git(GitOp::Resolve { rev }, move |o| match o {
+                        GitOutput::Resolved(commit) => Some(Reply::Resolved { query: asked, commit }),
+                        _ => None,
+                    });
+                }
+                p.query = query;
+            }
+            PaletteInput::Choose(n) => {
+                let Some(row) = self.palette.as_ref().and_then(|p| p.rows.get(n as usize)).cloned() else { return };
+                match row {
+                    PaletteRow::File { path, .. } => {
+                        self.palette = None;
+                        return self.update(Event::Select(path.to_string()), out);
+                    }
+                    PaletteRow::Point(to) => match self.palette.take().and_then(|p| p.from) {
+                        None => self.palette = Some(fresh(false, Some(to))),
+                        Some(from) if to.kind == PointKind::Folder => {
+                            return self.open_folder(to.detail, Some(Range::new(from.point, Point::Now)), out);
+                        }
+                        Some(from) => return self.set_range(Range::new(from.point, to.point), out),
+                    },
+                }
+            }
+        }
+        self.fill_palette();
+    }
+
+    fn fill_palette(&mut self) {
+        let Some(p) = &mut self.palette else { return };
+        let rows: Vec<PaletteRow> = if p.files {
+            let Some(listing) = &self.listing else { return };
+            let file = |path: &Arc<str>| PaletteRow::File { path: path.clone(), changed: self.files.contains_key(path) };
+            if p.query.trim().is_empty() {
+                // Where the reader was, then what changed.
+                let recent = self.back.iter().rev().filter(|b| self.open.as_ref().is_none_or(|o| o.path != **b));
+                let mut seen = BTreeSet::new();
+                recent.chain(listing.changes.iter().map(|c| &c.path)).filter(|x| seen.insert((*x).clone())).take(100).map(file).collect()
+            } else {
+                fuzzy::best(&p.query, listing.tree.paths().map(|x| (&**x, x)), 100).into_iter().map(file).collect()
+            }
+        } else {
+            let Some(points) = &self.points else { return };
+            points::rows(points, p.from.as_ref().map(|r| &r.point), &p.query, p.typed.as_ref()).into_iter().map(PaletteRow::Point).collect()
+        };
+        p.rows = Arc::new(rows);
+    }
+
+    // ----- keeping --------------------------------------------------------------------
+
+    /// Something worth keeping changed: write it down in a moment.
+    fn touch(&mut self, out: &mut Out) {
+        if !self.nap && self.phase == Phase::Review {
+            self.nap = true;
+            out.sleep(500, Nap::Save);
+        }
+    }
+
+    fn save(&mut self, out: &mut Out) {
+        let (Phase::Review, Some(repo), Some(range)) = (&self.phase, &self.repo, &self.range) else { return };
+        let known = |p: &str| self.exists(p);
+        self.saved.put(Review {
+            branch: repo.branch.clone(),
+            range: range.clone(),
+            read: self.read.clone(),
+            again: self.again.iter().cloned().collect(),
+            open: self.open.as_ref().map(|o| o.path.to_string()),
+            places: self.places.iter().filter(|(p, _)| known(p)).map(|(p, at)| (p.clone(), *at)).collect(),
+            all: self.all,
+            fold: self.fold,
+        });
+        let Ok(text) = serde_json::to_string(&self.saved) else { return };
+        if text != self.last_saved {
+            out.save(repo.root.clone(), text.clone());
+            self.last_saved = text;
+        }
+    }
+
+    // ----- the rows ---------------------------------------------------------------------
+
+    fn rebuild_rows(&mut self) {
+        let Some(listing) = &self.listing else {
+            self.rows = Arc::default();
+            return;
+        };
+        let tree: &Tree = &listing.tree;
+        let open = self.open.as_ref().map(|o| &*o.path);
+        let rows = tree.rows(self.all, open, &self.folders).into_iter().map(|r| {
+            let n = &tree.nodes[r.node as usize];
+            let change = n.change.and_then(|c| listing.changes.get(c as usize));
+            let facts = change.and_then(|c| self.files.get(&c.path)?.facts).unwrap_or_default();
+            TreeRow {
+                path: n.path.clone(),
+                name: n.name.clone(),
+                depth: n.depth,
+                folder: n.children.is_some(),
+                open: r.open,
+                changed: n.changed,
+                status: change.map(|c| c.status),
+                added: facts.added,
+                removed: facts.removed,
+                read: self.read.contains_key(&*n.path),
+                again: self.again.contains(&*n.path),
+                picked: open == Some(&*n.path),
+            }
+        });
+        self.rows = Arc::new(rows.collect());
+    }
+
+    /// Where the open file is among the changed ones, from 1; 0: it isn't.
+    pub fn position(&self) -> u32 {
+        let (Some(l), Some(o)) = (&self.listing, &self.open) else { return 0 };
+        l.tree.find(&o.path).and_then(|n| l.tree.nodes[n as usize].change).map_or(0, |c| c + 1)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.listing_now || self.loading > 0
+    }
+
+    pub fn proposed(&self) -> Option<&Range> {
+        self.asked.as_ref()
+    }
+
+    pub fn folder(&self) -> &str {
+        &self.path
+    }
+}
+
+fn is_seen(h: &Hunk, seen: Seen) -> bool {
+    h.new.start <= seen.bottom && h.new.end.max(h.new.start + 1) > seen.top
+}
+
+/// The change that hunk `h` of an earlier text is in `doc`.
+fn follow(h: &Hunk, map: &[u32], doc: &Doc) -> Option<u32> {
+    if doc.kind != Kind::Text {
+        return None;
+    }
+    let at = |line: u32| doc.hunks.iter().position(|x| x.new.start <= line && line < x.new.end.max(x.new.start + 1)).map(|i| i as u32);
+    let moved = |l: u32| map.get(l as usize).copied().filter(|l| *l != GONE);
+    (h.new.start..h.new.end.max(h.new.start + 1))
+        .filter_map(moved)
+        .find_map(at)
+        // All its lines were written anew: what stands after the line above.
+        .or_else(|| at(h.new.start.checked_sub(1).map_or(Some(0), |l| moved(l).map(|l| l + 1))?))
+        .or_else(|| at(moved(h.new.end)?))
+}

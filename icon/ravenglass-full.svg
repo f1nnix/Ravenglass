@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="c0" x1=".1" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#9A8CFF"/><stop offset="0.5" stop-color="#5B4FE8"/><stop offset="1" stop-color="#241C6E"/></linearGradient>
+    <linearGradient id="c1" x1=".1" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#D3A8FF"/><stop offset="0.5" stop-color="#8A3BE8"/><stop offset="1" stop-color="#33116F"/></linearGradient>
+    <linearGradient id="c2" x1=".1" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#6FF0DC"/><stop offset="0.5" stop-color="#14A8C8"/><stop offset="1" stop-color="#0B3F66"/></linearGradient>
+    <radialGradient id="shine" cx=".25" cy=".05" r=".8"><stop offset="0" stop-color="#FFF" stop-opacity="0.3"/><stop offset="0.6" stop-color="#FFF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="s0" gradientUnits="userSpaceOnUse" x1="317.4" y1="0.0" x2="317.44" y2="583.68"><stop offset="0" stop-color="#FFF" stop-opacity="0.55"/><stop offset="1" stop-color="#FFF" stop-opacity="0.3"/></linearGradient>
+    <linearGradient id="s1" gradientUnits="userSpaceOnUse" x1="1024.0" y1="409.6" x2="317.44" y2="583.68"><stop offset="0" stop-color="#FFF" stop-opacity="0.55"/><stop offset="1" stop-color="#FFF" stop-opacity="0.3"/></linearGradient>
+    <linearGradient id="s2" gradientUnits="userSpaceOnUse" x1="317.4" y1="1024.0" x2="317.44" y2="583.68"><stop offset="0" stop-color="#FFF" stop-opacity="0.55"/><stop offset="1" stop-color="#FFF" stop-opacity="0.3"/></linearGradient>
+  </defs>
+  <g>
+    <path fill="url(#c0)" d="M317.4 583.7 L317.4 0.0 L1024.0 0.0 L1024.0 409.6Z"/>
+    <path fill="url(#c1)" d="M317.4 583.7 L1024.0 409.6 L1024.0 1024.0 L317.4 1024.0Z"/>
+    <path fill="url(#c2)" d="M317.4 583.7 L317.4 1024.0 L0.0 1024.0 L0.0 0.0 L317.4 0.0Z"/>
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#shine)"/>
+    <path stroke="url(#s0)" stroke-width="7.5" d="M317.4 0.0 L317.4 583.7"/>
+    <path stroke="url(#s1)" stroke-width="7.5" d="M1024.0 409.6 L317.4 583.7"/>
+    <path stroke="url(#s2)" stroke-width="7.5" d="M317.4 1024.0 L317.4 583.7"/>
+  </g>
+</svg>

@@ -1,0 +1,290 @@
+//! What the window shows, in small records. The words are the shell's: here
+//! are only names and numbers.
+
+use std::sync::Arc;
+
+use ravenglass_app as app;
+use ravenglass_app::{ListError, OpenError, Point, ViewModel};
+
+use crate::document::Document;
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Empty,
+    Opening,
+    Failed,
+    Proposal,
+    Review,
+}
+
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    NoGit,
+    NoFolder,
+    NotARepository,
+    /// There is no main branch to compare with.
+    NoFork,
+    /// The point isn't there any more.
+    NoPoint { point: PointItem },
+    /// What git said.
+    Failed { message: String },
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointKind {
+    Fork,
+    Head,
+    Now,
+    /// A commit and what came after it.
+    Before,
+    Commit,
+    Branch,
+    Folder,
+    Tag,
+    Rev,
+}
+
+/// A point, as it is named.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct PointItem {
+    pub kind: PointKind,
+    pub name: String,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct CommitItem {
+    pub id: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct OpenItem {
+    pub path: String,
+    pub old_path: Option<String>,
+    /// `None`: it didn't change.
+    pub status: Option<FileStatus>,
+    /// `None`: it is being read.
+    pub document: Option<Arc<Document>>,
+    pub document_id: u64,
+    pub current: Option<u32>,
+    pub changes: u32,
+    /// Changes whose old code is shown.
+    pub old: Vec<u32>,
+    /// Folded places that were opened, by the change after them.
+    pub gaps: Vec<u32>,
+    pub added: u32,
+    pub removed: u32,
+    pub read: bool,
+    pub again: bool,
+    pub position: u32,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq)]
+pub enum RevealTarget {
+    Top,
+    Change { change: u32 },
+    Place { line: u32, shift: f32 },
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct PaletteState {
+    pub files: bool,
+    /// The first point, once it is chosen.
+    pub from: Option<PaletteItem>,
+    pub query: String,
+    /// `Core::palette_rows` has changed when this has.
+    pub version: u64,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct PaletteItem {
+    /// `None`: a file, `name` is its path.
+    pub kind: Option<PointKind>,
+    pub name: String,
+    pub detail: String,
+    pub time: i64,
+    pub count: u32,
+    pub changed: bool,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    End { unread: u32 },
+    AllRead,
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct Snapshot {
+    pub stage: Stage,
+    pub path: String,
+    pub root: String,
+    pub name: String,
+    pub branch: Option<String>,
+    pub from: Option<PointItem>,
+    pub to: Option<PointItem>,
+    /// The main branch, if there is one.
+    pub main: Option<String>,
+    pub base: Option<CommitItem>,
+    pub commits: u32,
+    pub trouble: Option<Trouble>,
+    pub loading: bool,
+    /// `Core::rows` has changed when this has.
+    pub rows_version: u64,
+    pub all: bool,
+    pub every: u32,
+    pub changed: u32,
+    pub read: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub open: Option<OpenItem>,
+    /// Scroll to `reveal` when this changes.
+    pub reveal_serial: u64,
+    pub reveal: RevealTarget,
+    pub fold: bool,
+    pub palette: Option<PaletteState>,
+    pub toast_serial: u64,
+    pub toast: Option<ToastKind>,
+}
+
+fn short(id: &str) -> String {
+    if id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) { id[..7].into() } else { id.into() }
+}
+
+impl From<&Point> for PointItem {
+    fn from(p: &Point) -> PointItem {
+        let item = |kind, name: String| PointItem { kind, name };
+        match p {
+            Point::Fork => item(PointKind::Fork, String::new()),
+            Point::Head => item(PointKind::Head, String::new()),
+            Point::Now => item(PointKind::Now, String::new()),
+            Point::Before(id) => item(PointKind::Before, short(id)),
+            Point::Commit(id) => item(PointKind::Commit, short(id)),
+            Point::Branch(full) => item(PointKind::Branch, full.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/").into()),
+            Point::Rev(rev) => match rev.strip_prefix("refs/tags/") {
+                Some(tag) => item(PointKind::Tag, tag.into()),
+                None => item(PointKind::Rev, short(rev)),
+            },
+        }
+    }
+}
+
+impl From<&app::PointRow> for PaletteItem {
+    fn from(r: &app::PointRow) -> PaletteItem {
+        let kind = match r.kind {
+            app::PointKind::Fork => PointKind::Fork,
+            app::PointKind::Head => PointKind::Head,
+            app::PointKind::Now => PointKind::Now,
+            app::PointKind::Commit if matches!(r.point, Point::Before(_)) => PointKind::Before,
+            app::PointKind::Commit => PointKind::Commit,
+            app::PointKind::Branch => PointKind::Branch,
+            app::PointKind::Folder => PointKind::Folder,
+            app::PointKind::Tag => PointKind::Tag,
+            app::PointKind::Rev => PointKind::Rev,
+        };
+        PaletteItem { kind: Some(kind), name: r.name.clone(), detail: r.detail.clone(), time: r.time, count: r.count, changed: false }
+    }
+}
+
+impl From<&app::PaletteRow> for PaletteItem {
+    fn from(r: &app::PaletteRow) -> PaletteItem {
+        match r {
+            app::PaletteRow::Point(p) => p.into(),
+            app::PaletteRow::File { path, changed } => PaletteItem { kind: None, name: path.to_string(), detail: String::new(), time: 0, count: 0, changed: *changed },
+        }
+    }
+}
+
+pub(crate) fn status(s: app::Status) -> FileStatus {
+    match s {
+        app::Status::Added => FileStatus::Added,
+        app::Status::Modified => FileStatus::Modified,
+        app::Status::Deleted => FileStatus::Deleted,
+        app::Status::Renamed => FileStatus::Renamed,
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn new(v: &ViewModel, rows_version: u64, palette_version: u64, document: Option<Arc<Document>>) -> Snapshot {
+        let (stage, failed) = match &v.phase {
+            app::Phase::Empty => (Stage::Empty, None),
+            app::Phase::Opening => (Stage::Opening, None),
+            app::Phase::Proposal => (Stage::Proposal, None),
+            app::Phase::Review => (Stage::Review, None),
+            app::Phase::Failed(e) => (
+                Stage::Failed,
+                Some(match e {
+                    OpenError::NoGit => Trouble::NoGit,
+                    OpenError::NoFolder => Trouble::NoFolder,
+                    OpenError::NotARepository => Trouble::NotARepository,
+                    OpenError::Failed(m) => Trouble::Failed { message: m.clone() },
+                }),
+            ),
+        };
+        let listing = v.error.as_ref().map(|e| match e {
+            ListError::NoFork => Trouble::NoFork,
+            ListError::NoPoint(p) => Trouble::NoPoint { point: p.into() },
+            ListError::Failed(m) => Trouble::Failed { message: m.clone() },
+        });
+        let repo = v.repo.as_ref();
+        Snapshot {
+            stage,
+            path: v.path.clone(),
+            root: repo.map(|r| r.root.clone()).unwrap_or_default(),
+            name: repo.map(|r| r.name.clone()).unwrap_or_default(),
+            branch: repo.and_then(|r| r.branch.clone()),
+            from: v.range.as_ref().map(|r| (&r.from).into()),
+            to: v.range.as_ref().map(|r| (&r.to).into()),
+            main: v.main.clone(),
+            base: v.base.as_ref().map(|c| CommitItem { id: short(&c.id), subject: c.subject.clone(), author: c.author.clone(), time: c.time }),
+            commits: v.commits,
+            trouble: failed.or(listing),
+            loading: v.loading,
+            rows_version,
+            all: v.all,
+            every: v.every,
+            changed: v.changed,
+            read: v.read,
+            added: v.added,
+            removed: v.removed,
+            open: v.open.as_ref().map(|o| OpenItem {
+                path: o.path.to_string(),
+                old_path: o.old_path.as_ref().map(|p| p.to_string()),
+                status: o.status.map(status),
+                document_id: document.as_ref().map_or(0, |d| d.0.id),
+                current: o.current,
+                changes: document.as_ref().map_or(0, |d| d.0.hunks.len() as u32),
+                old: o.old.iter().copied().collect(),
+                gaps: o.gaps.iter().copied().collect(),
+                added: document.as_ref().map_or(0, |d| d.0.facts.added),
+                removed: document.as_ref().map_or(0, |d| d.0.facts.removed),
+                document,
+                read: o.read,
+                again: o.again,
+                position: o.position,
+            }),
+            reveal_serial: v.reveal.serial,
+            reveal: match v.reveal.target {
+                app::Target::Top => RevealTarget::Top,
+                app::Target::Change(change) => RevealTarget::Change { change },
+                app::Target::Place { line, shift } => RevealTarget::Place { line, shift },
+            },
+            fold: v.fold,
+            palette: v.palette.as_ref().map(|p| PaletteState { files: p.files, from: p.from.as_ref().map(Into::into), query: p.query.clone(), version: palette_version }),
+            toast_serial: v.toast.map_or(0, |t| t.0),
+            toast: v.toast.map(|t| match t.1 {
+                app::Toast::End { unread } => ToastKind::End { unread },
+                app::Toast::AllRead => ToastKind::AllRead,
+            }),
+        }
+    }
+}

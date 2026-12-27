@@ -1,0 +1,744 @@
+// One window is one review of one folder. It sends what the user does to the
+// core and draws what the core says; nothing is decided here but where
+// things stand.
+
+import AppKit
+import Islands
+import RavenglassRust
+
+/// Hears the core on its thread and comes to the main one.
+private final class Listener: CoreHost, @unchecked Sendable {
+    weak var window: ReviewWindow?
+    func changed() {
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.window?.take() } }
+    }
+}
+
+final class ReviewWindow: NSWindow, NSWindowDelegate {
+    private let listener = Listener()
+    private(set) var core: Core!
+    private(set) var state: Snapshot?
+    /// For the self-check: called after every snapshot is drawn.
+    var onTake: (() -> Void)?
+
+    private let root = Root()
+    private let sidebar = Sidebar()
+    private let host = HostView()
+    private let splitter = Splitter()
+    private let palette = PaletteView()
+    private let shield = Shield()
+    private let toast = Toast()
+
+    var code: CodeView { host.code }
+    var tree: TreeView { sidebar.tree }
+
+    private var doc: Doc?
+    /// What is said in place of a text, if it is.
+    var note: String { host.note.isHidden ? "" : host.note.text }
+    private var revealed: UInt64 = 0
+    private var toasted: UInt64 = 0
+    private var paletteVersion: (UInt64, Bool, Bool) = (0, false, false)
+    private var pending: Timer?
+    private(set) var finding = false
+    private var wantsMatch: Int?
+
+    var folder: String? { state.map(\.root).flatMap { $0.isEmpty ? nil : $0 } }
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        (titlebarAppearsTransparent, titleVisibility, isReleasedWhenClosed, tabbingMode) = (true, .hidden, false, .disallowed)
+        minSize = NSSize(width: Island.Window.minWidth, height: Island.Window.minHeight)
+        title = "Ravenglass"
+        delegate = self
+        contentView = root
+        for v in [sidebar, host, splitter, shield, palette, toast] as [NSView] { root.addSubview(v) }
+        root.onLayout = { [weak self] in self?.arrange() }
+        root.onDrop = { AppDelegate.shared.open($0) }
+        connect()
+        restyle()
+        center()
+        listener.window = self
+        core = Core.start(host: listener, support: AppDelegate.support)
+        take()
+        makeFirstResponder(code)
+        for n in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didExitFullScreenNotification, NSWindow.didEnterFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(placeButtons), name: n, object: self)
+        }
+    }
+
+    func open(_ path: String) {
+        if !Script.isOn { setFrameAutosaveName("review \(path)") }
+        core.send(input: .open(path: path))
+    }
+
+    private func send(_ i: Input) { core.send(input: i) }
+
+    private weak var pressed: Pressable?
+
+    /// In a window that isn't in front the system keeps the first click on
+    /// its title bar for itself, and our buttons are there. A button takes
+    /// the first click wherever it is.
+    override func sendEvent(_ e: NSEvent) {
+        switch e.type {
+        case .leftMouseDown:
+            pressed = isKeyWindow ? nil : contentView?.superview?.hitTest(e.locationInWindow) as? Pressable
+            guard let pressed else { break }
+            makeKeyAndOrderFront(nil)
+            return pressed.mouseDown(with: e)
+        case .leftMouseDragged:
+            if let pressed { return pressed.mouseDragged(with: e) }
+        case .leftMouseUp:
+            guard let b = pressed else { break }
+            pressed = nil
+            return b.mouseUp(with: e)
+        default: break
+        }
+        super.sendEvent(e)
+    }
+
+    private func connect() {
+        tree.onPick = { [weak self] r in
+            guard let self else { return }
+            send(r.isFolder ? .toggleFolder(path: r.path) : .select(path: r.path))
+            makeFirstResponder(code)
+        }
+        tree.makeMenu = { [weak self] in self?.menu(for: $0) }
+        sidebar.head.onPress = { [weak self] in self?.send(.palettePoints) }
+        sidebar.all.onPress = { [weak self] in self?.toggleAll(nil) }
+        code.send = { [weak self] in self?.send($0) }
+        code.onKey = { [weak self] in self?.handle($0) ?? false }
+        code.makeMenu = { [weak self] in self?.codeMenu() }
+        host.start.onBegin = { [weak self] in self?.send(.begin) }
+        host.start.onChange = { [weak self] in self?.send(.palettePoints) }
+        host.welcome.onOpen = { AppDelegate.shared.openFolder(nil) }
+        host.welcome.onRecent = { AppDelegate.shared.open($0) }
+        host.panel.onPress = { [weak self] in self?.toggleSidebar(nil) }
+        host.back.onPress = { [weak self] in self?.previousChange(nil) }
+        host.next.onPress = { [weak self] in self?.nextChange(nil) }
+        host.old.onPress = { [weak self] in self?.toggleOld(nil) }
+        host.fold.onPress = { [weak self] in self?.toggleFold(nil) }
+        host.read.onPress = { [weak self] in self?.toggleRead(nil) }
+        host.find.onStep = { [weak self] in self?.step(match: $0) }
+        host.find.onClose = { [weak self] in self?.closeFind() }
+        host.find.field.onChange = { [weak self] _ in self?.search() }
+        shield.onPress = { [weak self] in self?.send(.paletteClose) }
+        palette.onQuery = { [weak self] in self?.send(.paletteQuery(text: $0)) }
+        palette.onBack = { [weak self] in self?.send(.paletteBack) }
+        palette.onClose = { [weak self] in self?.send(.paletteClose) }
+        splitter.onMove = { [weak self] x in
+            guard let self else { return }
+            let most = min(Island.Window.sidebarMax, root.bounds.width - 3 * Island.Window.gap - Island.Window.contentMin)
+            Settings.sidebar = min(max(x - Island.Window.gap - 4, Island.Window.sidebarMin), most)
+            arrange()
+        }
+    }
+
+    // ----- the core's word -----------------------------------------------------------
+
+    func take() {
+        guard let core else { return }
+        let s = core.snapshot(), was = state
+        state = s
+        if s.rowsVersion != was?.rowsVersion ?? 0 { tree.show(TreeRow.read(core.rows())) }
+        sidebar.show(s)
+        if s.root != was?.root, !s.root.isEmpty {
+            title = s.name
+            representedURL = nil
+            AppDelegate.shared.opened(self, s.root)
+        }
+        show(s)
+        showPalette(s, was)
+        if s.toastSerial != toasted, let t = s.toast {
+            toasted = s.toastSerial
+            switch t {
+            case .allRead: toast.say(tr("Everything is read"))
+            case let .end(unread): toast.say(count("That was the last change. %lld files aren’t read", Int(unread)))
+            }
+        }
+        if was?.stage != s.stage { arrange() }
+        onTake?()
+    }
+
+    private func show(_ s: Snapshot) {
+        if s.stage == .empty || s.stage == .failed { host.welcome.show(trouble: s.trouble.map { RangeWords.trouble($0, s.path) }) }
+        if s.stage == .proposal { host.start.show(s) }
+        host.isEmpty = s.stage == .review && s.open == nil && !s.loading && s.changed == 0
+        if s.stage == .review, s.changed == 0 || s.trouble != nil, s.open == nil { host.start.show(s) }
+        host.set(stage: s.stage)
+        pending?.invalidate()
+        guard let o = s.open, s.stage == .review else {
+            if s.stage != .review || !s.loading { doc = nil; code.show(nil, path: "", state: .init(), reveal: nil) }
+            host.show(nil, s)
+            return
+        }
+        guard let d = o.document else {
+            // What was on the screen stays until the next text is here, but
+            // not so long that it is taken for it.
+            pending = .scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let o = self.state?.open, o.document == nil else { return }
+                    self.code.show(nil, path: o.path, state: .init(), reveal: nil)
+                    self.host.show(nil, s)
+                }
+            }
+            return
+        }
+        let isNew = doc?.id != o.documentId
+        if isNew { doc = Doc(d, status: o.status) }
+        host.show(doc, s)
+        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), current: o.current.map(Int.init))
+        code.show(doc, path: o.path, state: state, reveal: s.revealSerial == revealed ? nil : s.reveal)
+        revealed = s.revealSerial
+        if finding {
+            if isNew { search(keep: true) }
+            if let m = wantsMatch { wantsMatch = nil; code.show(match: m) }
+        }
+    }
+
+    // ----- where things stand ------------------------------------------------------------
+
+    private var isFull: Bool { styleMask.contains(.fullScreen) }
+    /// Hidden by the user, by a narrow window, or because there is nothing in it.
+    private var hidesSidebar: Bool { Settings.isSidebarHidden || root.bounds.width < Island.Window.listNeeds || isBare }
+    private var isBare: Bool { state.map { $0.stage == .empty || $0.stage == .failed } ?? true }
+
+    private func arrange(soft: Bool = false) {
+        guard soft, Motion.isOn else { place(); return }
+        NSAnimationContext.runAnimationGroup { c in
+            (c.duration, c.allowsImplicitAnimation) = (Island.Motion.move, true)
+            c.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+            place()
+        }
+    }
+
+    private func place() {
+        let b = root.bounds, gap = Island.Window.gap, hidden = hidesSidebar
+        guard b.width > 0 else { return }
+        let width = min(Settings.sidebar, max(Island.Window.sidebarMin, b.width - 3 * gap - Island.Window.contentMin))
+        sidebar.room = isFull ? gap : Island.Window.bar + gap
+        sidebar.frame = NSRect(x: hidden ? -width : gap, y: 0, width: width, height: b.height)
+        sidebar.alphaValue = hidden ? 0 : 1
+        let x = hidden ? gap : width + 2 * gap
+        host.left = hidden && !isFull ? Island.Window.lightsRoom - gap : Island.Button.edge
+        host.hasPanel = !isBare
+        host.frame = NSRect(x: x, y: gap, width: b.width - x - gap, height: b.height - 2 * gap)
+        splitter.frame = NSRect(x: x - gap / 2 - Island.Window.splitter / 2, y: Island.Window.bar + gap, width: Island.Window.splitter, height: b.height - Island.Window.bar - 2 * gap)
+        splitter.isHidden = hidden
+        invalidateCursorRects(for: splitter)
+        shield.frame = b
+        let w = min(Island.Palette.width, b.width - 40)
+        let h = min(palette.fit, b.height - 80)
+        palette.frame = NSRect(x: ((b.width - w) / 2).rounded(), y: min(max(40, (b.height * 0.14).rounded()), max(20, b.height - h - 40)), width: w, height: h)
+        let t = toast.fit
+        toast.frame = NSRect(x: ((b.width - t.width) / 2).rounded(), y: b.height - t.height - Island.Toast.bottom, width: t.width, height: t.height)
+        placeButtons()
+    }
+
+    /// The window's own buttons, in line with the buttons of the bars. The
+    /// system puts them back now and then.
+    @objc private func placeButtons() {
+        guard !isFull, let close = standardWindowButton(.closeButton), let mini = standardWindowButton(.miniaturizeButton), let zoom = standardWindowButton(.zoomButton),
+              let box = close.superview?.superview, let whole = box.superview else { return }
+        let middle = Island.Window.lightsCenter, height = 2 * middle, step = mini.frame.midX - close.frame.midX
+        // The box grows down around the buttons, or they couldn't be clicked.
+        box.frame = NSRect(x: 0, y: whole.bounds.height - height, width: whole.bounds.width, height: height)
+        for (i, b) in [close, mini, zoom].enumerated() {
+            let to = NSPoint(x: middle + CGFloat(i) * step - b.frame.width / 2, y: (height - b.frame.height) / 2)
+            if b.frame.origin != to { b.setFrameOrigin(to) }
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) { placeButtons() }
+
+    func restyle() {
+        backgroundColor = Look.now.background.ns
+        root.restyleAll()
+    }
+
+    // ----- the palette -----------------------------------------------------------------------
+
+    private func showPalette(_ s: Snapshot, _ was: Snapshot?) {
+        guard let p = s.palette else {
+            if was?.palette != nil {
+                paletteVersion = (0, false, false)
+                shield.isHidden = true
+                Motion.show(palette, false)
+                makeFirstResponder(code)
+            }
+            return
+        }
+        let isNew = was?.palette == nil, version = (p.version, p.files, p.from != nil)
+        guard isNew || version != paletteVersion || p.query != was?.palette?.query else { return }
+        let another = isNew || version.1 != paletteVersion.1 || version.2 != paletteVersion.2
+        paletteVersion = version
+        if another { palette.field.text.stringValue = p.query }
+        let second = p.from != nil, main = s.main
+        var lines = core.paletteRows().enumerated().map { i, item in
+            PaletteView.Line(RangeWords.row(item, second: second, main: main)) { [weak self] in self?.send(.paletteChoose(row: UInt32(i))) }
+        }
+        if p.files { lines += found(p.query) }
+        let chosen = p.from.map { tr($0.kind == .before ? "From: %@" : "Since: %@", RangeWords.row($0, second: false, main: s.main).title) }
+        palette.show(hint: p.files ? tr("Find a file or a command") : chosen == nil ? tr("Show what changed since…") : tr("…and up to"), chosen: chosen, lines: lines, isNew: another || p.query != was?.palette?.query)
+        if isNew {
+            shield.isHidden = false
+            place()
+            palette.come()
+        }
+        if another { palette.field.focus() }
+        root.needsLayout = true
+    }
+
+    /// Commands whose words begin as those that were typed.
+    private func found(_ query: String) -> [PaletteView.Line] {
+        let typed = query.lowercased().split(separator: " ")
+        guard !typed.isEmpty else { return [] }
+        return commands.filter { c in
+            let words = c.title.lowercased().split(separator: " ")
+            return typed.allSatisfy { t in words.contains { $0.hasPrefix(t) } }
+        }.map { c in
+            PaletteView.Line(("command", c.title, "", c.key)) { [weak self] in
+                self?.send(.paletteClose)
+                c.run()
+            }
+        }
+    }
+
+    private var commands: [Command] {
+        let c = { [weak self] (title: String, key: String, action: @escaping (ReviewWindow) -> (Any?) -> Void) in Command(title: tr(title), key: key) { if let self { action(self)(nil) } } }
+        return [
+            c("Choose What to Review…", "⌘R", ReviewWindow.chooseRange), c("Show the Next Change", "J", ReviewWindow.nextChange), c("Show the Previous Change", "K", ReviewWindow.previousChange),
+            c("Show the Next File", "]", ReviewWindow.nextFile), c("Show the Previous File", "[", ReviewWindow.previousFile), c("Go Back", "⌘[", ReviewWindow.goBack),
+            c(state?.open?.read == true ? "Mark as Not Read" : "Mark as Read", "R", ReviewWindow.toggleRead), c("Mark as Read and Go On", "↩", ReviewWindow.readAndNext),
+            c("Show or Hide the Old Code", "O", ReviewWindow.toggleOld), c("Show or Hide All Old Code", "⇧O", ReviewWindow.toggleOldAll),
+            c(state?.fold == true ? "Show Whole Files" : "Show Only Changes", "F", ReviewWindow.toggleFold), c(state?.all == true ? "Show Only Changed Files" : "Show All Files", "A", ReviewWindow.toggleAll),
+            c(Settings.isSidebarHidden ? "Show the List" : "Hide the List", "⌃⌘S", ReviewWindow.toggleSidebar), c("Find in This File…", "⌘F", ReviewWindow.find),
+            Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
+        ] + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
+    }
+
+    // ----- what the user can do -------------------------------------------------------------------
+
+    private var isReading: Bool { state?.stage == .review && doc != nil }
+    private var isText: Bool { isReading && host.note.isHidden }
+
+    /// Keys without ⌘. By their place, so they work in any alphabet.
+    private func handle(_ e: NSEvent) -> Bool {
+        let m = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard !m.contains(.command) || [125, 126].contains(e.keyCode), !m.contains(.control) else { return false }
+        let shift = m.contains(.shift), option = m.contains(.option)
+        switch e.keyCode {
+        case 49: readOn(!shift)
+        case 38 where !option: nextChange(nil)
+        case 40 where !option: previousChange(nil)
+        case 125: m.contains(.command) ? code.move(toEnd: true) : option ? nextChange(nil) : code.move(rows: 3)
+        case 126: m.contains(.command) ? code.move(toEnd: false) : option ? previousChange(nil) : code.move(rows: -3)
+        case 98: shift ? previousChange(nil) : nextChange(nil)
+        case 30: nextFile(nil)
+        case 33: previousFile(nil)
+        case 36, 76: readAndNext(nil)
+        case 15: toggleRead(nil)
+        case 31: shift ? toggleOldAll(nil) : toggleOld(nil)
+        case 3: toggleFold(nil)
+        case 0: toggleAll(nil)
+        case 121: code.move(pages: 1)
+        case 116: code.move(pages: -1)
+        case 119: code.move(toEnd: true)
+        case 115: code.move(toEnd: false)
+        case 53 where finding: closeFind()
+        default: return false
+        }
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !handle(event) { super.keyDown(with: event) }
+    }
+
+    /// One key for the whole review: to the end of a long change, then on.
+    private func readOn(_ forward: Bool) {
+        if isReading, code.page(forward: forward) { return }
+        step(forward)
+    }
+
+    private func step(_ forward: Bool) {
+        guard state?.stage == .review || state?.stage == .proposal else { return }
+        code.flush()
+        send(.step(forward: forward, sight: code.sight))
+    }
+
+    @objc func nextChange(_ s: Any?) { step(true) }
+    @objc func previousChange(_ s: Any?) { step(false) }
+    @objc func nextFile(_ s: Any?) { send(.stepFile(forward: true)) }
+    @objc func previousFile(_ s: Any?) { send(.stepFile(forward: false)) }
+    @objc func goBack(_ s: Any?) { send(.back) }
+    @objc func toggleOld(_ s: Any?) { code.flush(); send(.toggleOld(change: nil)) }
+    @objc func toggleOldAll(_ s: Any?) { send(.toggleOldAll) }
+    @objc func toggleFold(_ s: Any?) { send(.setFold(fold: !(state?.fold ?? false))) }
+    @objc func toggleAll(_ s: Any?) { send(.showAll(all: !(state?.all ?? false))) }
+    @objc func toggleRead(_ s: Any?) { if let o = state?.open, o.status != nil { send(.setRead(path: o.path, read: !o.read)) } }
+    @objc func readAndNext(_ s: Any?) { state?.stage == .proposal ? send(.begin) : send(.readAndNext) }
+    @objc func goToFile(_ s: Any?) { send(.paletteFiles) }
+    @objc func chooseRange(_ s: Any?) { send(.palettePoints) }
+    @objc func toggleSidebar(_ s: Any?) {
+        Settings.isSidebarHidden.toggle()
+        arrange(soft: true)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        let s = state, i = item as? NSMenuItem
+        let has = s?.stage == .review || s?.stage == .proposal
+        switch item.action {
+        case #selector(toggleFold): i?.title = tr(s?.fold == true ? "Show Whole Files" : "Show Only Changes"); return isText
+        case #selector(toggleAll): i?.title = tr(s?.all == true ? "Show Only Changed Files" : "Show All Files"); return has
+        case #selector(toggleRead): i?.title = tr(s?.open?.read == true ? "Mark as Not Read" : "Mark as Read"); return isReading && s?.open?.status != nil
+        case #selector(toggleSidebar): i?.title = tr(Settings.isSidebarHidden ? "Show the List" : "Hide the List"); return !isBare
+        case #selector(toggleOld), #selector(toggleOldAll), #selector(find), #selector(findNext), #selector(findPrevious): return isText
+        case #selector(goBack), #selector(readAndNext): return isReading
+        case #selector(nextChange), #selector(previousChange), #selector(nextFile), #selector(previousFile), #selector(goToFile), #selector(chooseRange): return has
+        default: return super.validateUserInterfaceItem(item)
+        }
+    }
+
+    private func menu(for r: TreeRow) -> NSMenu? {
+        let m = NSMenu()
+        if !r.isFolder, r.isChanged { m.add(tr(r.isRead ? "Mark as Not Read" : "Mark as Read")) { [weak self] in self?.send(.setRead(path: r.path, read: !r.isRead)) } }
+        addPaths(m, r.path)
+        return m
+    }
+
+    private func codeMenu() -> NSMenu? {
+        guard isReading, let o = state?.open else { return nil }
+        let m = NSMenu()
+        if code.selectedText != nil { m.add(tr("Copy")) { [weak self] in self?.code.copy(nil) } }
+        if o.current != nil { m.add(tr("Show or Hide the Old Code")) { [weak self] in self?.toggleOld(nil) } }
+        if o.status != nil { m.add(tr(o.read ? "Mark as Not Read" : "Mark as Read")) { [weak self] in self?.toggleRead(nil) } }
+        m.addItem(.separator())
+        addPaths(m, o.path)
+        return m
+    }
+
+    private func addPaths(_ m: NSMenu, _ path: String) {
+        guard let folder else { return }
+        m.add(tr("Copy the Path")) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+        }
+        let url = URL(filePath: folder).appending(path: path)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        m.add(tr("Open in Another Program")) { NSWorkspace.shared.open(url) }
+        m.add(tr("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
+    // ----- find ------------------------------------------------------------------------------------------
+
+    @objc func find(_ s: Any?) {
+        guard isText else { return }
+        finding = true
+        if let t = code.selectedText, !t.contains("\n") { host.find.field.text.stringValue = t }
+        host.showFind(true)
+        host.find.field.focus()
+        host.find.field.text.selectText(nil)
+        search()
+    }
+
+    @objc func findNext(_ s: Any?) { finding ? step(match: 1) : find(s) }
+    @objc func findPrevious(_ s: Any?) { finding ? step(match: -1) : find(s) }
+
+    private func closeFind() {
+        finding = false
+        (code.matches, code.match) = ([], nil)
+        host.showFind(false)
+        makeFirstResponder(code)
+    }
+
+    /// `keep`: the text is another one, the screen isn't to move.
+    private func search(keep: Bool = false) {
+        guard let doc else { return }
+        let n = doc.core.find(query: host.find.field.text.stringValue).numbers
+        let found = stride(from: 0, to: n.count, by: 3).map { CodeView.Match(line: Int(n[$0]), start: Int(n[$0 + 1]), length: Int(n[$0 + 2])) }
+        let top = Int(code.sight.top), first = found.firstIndex { $0.line >= top } ?? (found.isEmpty ? nil : 0)
+        (code.match, code.matches) = (nil, found)
+        if let first { keep ? (code.match = first) : show(match: first) }
+        host.find.say(first, of: found.count)
+    }
+
+    private func step(match by: Int) {
+        let n = code.matches.count
+        guard n > 0 else { return }
+        show(match: ((code.match ?? -1) + by + n) % n)
+        host.find.say(code.match, of: n)
+    }
+
+    private func show(match i: Int) {
+        // In a folded place it is shown when that has opened.
+        if code.column?.gap(with: code.matches[i].line) != nil { wantsMatch = i }
+        code.show(match: i)
+    }
+
+    // ----- the end --------------------------------------------------------------------------------------------
+
+    func windowWillClose(_ notification: Notification) {
+        listener.window = nil
+        let c = core!
+        DispatchQueue.global().async { c.shutdown() }
+        AppDelegate.shared.closed(self)
+    }
+}
+
+extension NSMenu {
+    func add(_ title: String, _ run: @escaping () -> Void) {
+        let i = BlockItem(title: title, action: #selector(BlockItem.fire), keyEquivalent: "")
+        (i.target, i.run) = (i, run)
+        addItem(i)
+    }
+
+    private final class BlockItem: NSMenuItem {
+        var run: () -> Void = {}
+        @objc func fire() { run() }
+    }
+}
+
+/// The background, and everything on it.
+private final class Root: DragStrip, Styled {
+    var onLayout: () -> Void = {}
+    var onDrop: (String) -> Void = { _ in }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func restyle() { layer?.backgroundColor = Look.now.background }
+
+    override func layout() {
+        super.layout()
+        onLayout()
+    }
+
+    private func folder(_ i: NSDraggingInfo) -> String? {
+        (i.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first { $0.hasDirectoryPath }?.path
+    }
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { folder(sender) == nil ? [] : .generic }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard let f = folder(sender) else { return false }
+        onDrop(f)
+        return true
+    }
+}
+
+/// Behind the palette: a click beside it closes it.
+private final class Shield: NSView {
+    var onPress: () -> Void = {}
+    init() { super.init(frame: .zero); isHidden = true }
+    required init?(coder: NSCoder) { fatalError() }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onPress() }
+    override func scrollWheel(with event: NSEvent) {}
+}
+
+/// The list, right on the background: what is reviewed, the files, a strip.
+private final class Sidebar: DragStrip {
+    let head = Head()
+    let tree = TreeView()
+    let all = IconButton("list.bullet.indent")
+    private let read = Label("", .number, { $0.dim }, align: .right)
+    /// Kept free for the window's buttons.
+    var room: CGFloat = 46 { didSet { if room != oldValue { needsLayout = true } } }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        for v in [head, tree, all, read] { addSubview(v) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ s: Snapshot) {
+        head.show(s)
+        all.isLit = s.all
+        all.name(tr(s.all ? "Show only changed files" : "Show all files"), "A")
+        read.stringValue = s.changed > 0 ? tr("%lld of %lld read", Int(s.read), Int(s.changed)) : ""
+    }
+
+    override func layout() {
+        super.layout()
+        let b = bounds, foot = Island.Row.foot, end = b.height - Island.Window.gap
+        head.frame = NSRect(x: 0, y: room, width: b.width, height: Island.Row.tall)
+        let top = room + Island.Row.tall + 6
+        tree.frame = NSRect(x: 0, y: top, width: b.width, height: max(0, end - foot - top))
+        all.frame.origin = NSPoint(x: 0, y: end - foot + 6)
+        read.frame = NSRect(x: 34, y: end - foot + 11, width: b.width - 34 - Island.Row.count, height: 16)
+    }
+
+    /// The folder, its branch, and from what to what.
+    final class Head: Pressable {
+        private let name = Label("", .rowStrong), branch = Label("", .row, { $0.dim }), range = Label("", .small, { $0.dim })
+
+        init() {
+            super.init(radius: Island.Radius.row)
+            for v in [name, branch, range] { addSubview(v) }
+            toolTip = tr("Choose from what to what")
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        func show(_ s: Snapshot) {
+            (name.stringValue, branch.stringValue, range.stringValue) = (s.name, s.branch ?? "", RangeWords.short(s))
+            setAccessibilityLabel("\(tr("Choose from what to what")): \(range.stringValue)")
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            let x: CGFloat = 10, w = bounds.width - 2 * x, n = min(name.wide, w)
+            name.frame = NSRect(x: x, y: Island.Row.firstTop, width: n, height: Island.Row.firstHeight)
+            branch.frame = NSRect(x: x + n + 6, y: Island.Row.firstTop, width: max(0, w - n - 6), height: Island.Row.firstHeight)
+            branch.isHidden = w - n < 40
+            range.frame = NSRect(x: x, y: Island.Row.secondTop, width: w, height: Island.Row.secondHeight)
+        }
+    }
+}
+
+/// The one card. Its bar says which file it is and what can be done with it.
+private final class HostView: NSView, Styled {
+    let bar = DragStrip()
+    let panel = IconButton("sidebar.left"), back = IconButton("chevron.up"), next = IconButton("chevron.down")
+    let old = IconButton("clock.arrow.circlepath"), fold = IconButton("arrow.up.and.line.horizontal.and.arrow.down"), read = IconButton("circle")
+    private let name = Label("", .rowStrong), place = Label("", .row, { $0.dim }), size = Label("", .number, { $0.dim }), number = Label("", .number, { $0.dim }, align: .right)
+    let find = FindStrip(), code = CodeView(), start = StartCard(), welcome = Welcome(), note = FileNote()
+    private let edge = CALayer()
+
+    /// Where the bar's first button stands.
+    var left: CGFloat = Island.Button.edge { didSet { if left != oldValue { needsLayout = true } } }
+    var hasPanel = false { didSet { panel.isHidden = !hasPanel } }
+    var isEmpty = false
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = Island.Radius.host
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        for v in [code, note, find, start, welcome, bar] as [NSView] { addSubview(v) }
+        for v in [panel, name, place, size, number, back, next, old, fold, read] as [NSView] { bar.addSubview(v) }
+        place.lineBreakMode = .byTruncatingMiddle
+        edge.zPosition = 10
+        layer?.addSublayer(edge)
+        panel.name(tr("Show or hide the list"), "⌃⌘S")
+        back.name(tr("Show the previous change"), "K")
+        next.name(tr("Show the next change"), "J")
+        (start.isHidden, note.isHidden) = (true, true)
+        restyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func restyle() {
+        layer?.backgroundColor = Look.now.host
+        Motion.still {
+            (edge.borderColor, edge.borderWidth, edge.cornerRadius, edge.cornerCurve) = (Look.now.line, Island.Stroke.line, Island.Radius.host, .continuous)
+        }
+    }
+
+    func set(stage: Stage) {
+        Motion.show(start, stage == .proposal || isEmpty)
+        Motion.show(welcome, stage == .empty || stage == .failed)
+    }
+
+    func show(_ d: Doc?, _ s: Snapshot) {
+        let o = s.stage == .review ? s.open : nil, isChanged = o?.status != nil
+        for v in [back, next, fold] { v.isHidden = o == nil }
+        old.isHidden = o == nil || !isChanged
+        read.isHidden = old.isHidden
+        guard let o else {
+            for l in [name, place, size, number] { l.stringValue = "" }
+            note.isHidden = true
+            needsLayout = true
+            return
+        }
+        let parts = o.path.split(separator: "/")
+        name.stringValue = parts.last.map(String.init) ?? o.path
+        let folder = parts.dropLast().joined(separator: "/")
+        place.stringValue = o.oldPath.map { tr("was %@", $0) } ?? folder
+        (name.toolTip, place.toolTip) = (o.path, o.path)
+        size.stringValue = says(d, o)
+        number.stringValue = o.changes > 0 && isChanged ? tr("%lld of %lld", Int(o.current ?? 0) + 1, Int(o.changes)) : ""
+        let isOpen = o.current.map { o.old.contains($0) } ?? false
+        (old.isOn, fold.isOn) = (isOpen && d?.isGone == false, s.fold)
+        old.isEnabled = d.map { d in o.current.map { Int($0) < d.changes.count && !d.changes[Int($0)].old.isEmpty && !d.isGone } ?? false } ?? false
+        old.name(tr(isOpen ? "Hide the old code" : "Show the old code"), "O")
+        fold.isEnabled = !(d?.changes.isEmpty ?? true)
+        fold.name(tr(s.fold ? "Show whole files" : "Show only changes"), "F")
+        (read.symbol, read.isLit) = (o.read ? "checkmark.circle.fill" : "circle", o.read)
+        read.name(tr(o.read ? "Mark as not read" : "Mark as read"), "R")
+        let words = d.flatMap { FileNote.words($0, isChanged: isChanged) }
+        if let words { note.show(words) }
+        note.isHidden = words == nil
+        needsLayout = true
+        bar.needsLayout = true
+    }
+
+    private func says(_ d: Doc?, _ o: OpenItem) -> String {
+        guard o.status != nil, let d else { return "" }
+        if o.status == .deleted { return tr("deleted") }
+        if o.added + o.removed == 0 {
+            switch d.note {
+            case .lineBreaks: return tr("only the line breaks changed")
+            case .sameText: return tr(o.oldPath == nil ? "only the permissions changed" : "only the name changed")
+            case .none: return ""
+            }
+        }
+        return Words.size(Int(o.added), Int(o.removed))
+    }
+
+    func showFind(_ on: Bool) {
+        guard find.isHidden == on else { return }
+        find.isHidden = !on
+        code.topMoves = on ? Island.Find.bar : -Island.Find.bar
+        code.needsLayout = true
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    override func layout() {
+        super.layout()
+        let b = bounds, h = Island.Window.bar, y = Island.Window.barTop
+        guard b.width > 0 else { return }
+        CATransaction.begin()
+        if !NSAnimationContext.current.allowsImplicitAnimation { CATransaction.setDisableActions(true) }
+        edge.frame = b
+        CATransaction.commit()
+        bar.frame = NSRect(x: 0, y: 0, width: b.width, height: h)
+        panel.frame.origin = NSPoint(x: left, y: y)
+        var right = b.width - Island.Button.edge
+        for (v, gap) in [(read, 2), (fold, 2), (old, 14), (next, 2), (back, 6)] as [(IconButton, CGFloat)] where !v.isHidden {
+            right -= Island.Button.width
+            v.frame.origin = NSPoint(x: right, y: y)
+            right -= gap
+        }
+        let n = number.wide
+        number.frame = NSRect(x: right - n, y: 11, width: n, height: 16)
+        right -= n + 16
+        // The name first, then what changed, and the folder if there is room.
+        var x = left + Island.Button.step + 6
+        let title = min(name.wide, max(0, right - x))
+        name.frame = NSRect(x: x, y: 10, width: title, height: 18)
+        x += title + 10
+        let sum = min(size.wide, max(0, right - x))
+        let room = max(0, right - x - (sum > 0 ? sum + 10 : 0)), folder = room > 50 ? min(place.wide, room) : 0
+        place.frame = NSRect(x: x, y: 10, width: folder, height: 18)
+        if folder > 0 { x += folder + 10 }
+        size.frame = NSRect(x: x, y: 11, width: sum, height: 16)
+        let strip = find.isHidden ? 0 : Island.Find.bar
+        find.frame = NSRect(x: 0, y: h, width: b.width, height: Island.Find.bar)
+        code.frame = NSRect(x: 0, y: h + strip, width: b.width, height: b.height - h - strip)
+        note.frame = code.frame
+        (start.frame, welcome.frame) = (NSRect(x: 0, y: h, width: b.width, height: b.height - h), NSRect(x: 0, y: h, width: b.width, height: b.height - h))
+    }
+}

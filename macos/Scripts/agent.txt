@@ -1,0 +1,51 @@
+# The agent goes on writing while the review is read.
+open $SHOP
+key return
+wait
+key ] ]
+until path Sources/Billing/Tax.swift
+key ]
+until path Sources/Orders/Order.swift
+wait
+key j
+wait
+hold
+# Another file comes to the list, above the one being read.
+run printf 'a\nb\n' > Sources/Aaa.swift
+until changed 6
+wait
+held tree
+held code
+# Lines come above, in the same file: what is read stays in its place.
+hold
+run python3 -c "s=open('Sources/Orders/Order.swift').read(); open('Sources/Orders/Order.swift','w').write('// one\n// two\n// three\n'+s)"
+until doc new
+wait
+held tree
+shot agent-above
+# What was read isn't, once it has changed.
+key r
+until read 1
+run echo '// more' >> Sources/Orders/Order.swift
+until read 0
+shot agent-again
+# A commit of the agent's changes nothing in the list.
+run git -c user.name=Ann -c user.email=ann@example.com add -A && git -c user.name=Ann -c user.email=ann@example.com commit -qm "By the agent"
+wait 700
+wait
+expect changed 6
+expect path Sources/Orders/Order.swift
+# The program is closed and opened: the same review, the same place.
+key r
+until read 1
+key j
+wait
+print top
+hold
+again
+wait
+expect stage review
+expect read 1
+expect path Sources/Orders/Order.swift
+held code
+held tree

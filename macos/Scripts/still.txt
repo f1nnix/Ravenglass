@@ -1,0 +1,71 @@
+# Nothing jumps, whatever is shown or hidden.
+open $SHOP
+expect stage proposal
+expect changed 5
+expect files Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+key return
+wait
+expect path Sources/Billing/DiscountRule.swift
+key j
+until doc new
+wait
+expect path Sources/Billing/Invoice.swift
+expect current 0
+# All files: the one being read stays where it is, though many come above it.
+hold
+key a
+wait
+expect all true
+held tree
+held code
+key a
+wait
+held tree
+held code
+# The old code opens in its place, what is above stays.
+key j j
+wait
+expect current 2
+hold
+key o
+wait
+expect old 2
+held line 26
+key o
+wait
+held code
+# Only the changes, and back.
+hold
+key f
+wait
+expect fold true
+held line 28
+key f
+wait
+expect fold false
+held code
+held line 28
+# In the middle of the file, scrolled by hand.
+wheel 700 400 700
+wait
+hold
+key f
+wait
+key f
+wait
+held code
+hold
+key a
+wait
+held code
+held tree
+key a
+wait
+# The list hidden and shown.
+hold
+do toggleSidebar:
+wait
+do toggleSidebar:
+wait
+held code
+held tree

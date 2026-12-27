@@ -1,0 +1,230 @@
+//! What the core asks of the runtime, and what it is told.
+
+use std::sync::Arc;
+
+use crux_core::capability::Operation;
+use ravenglass_text::Doc;
+use serde::{Deserialize, Serialize};
+
+use crate::tree::Tree;
+
+// ----- from what to what -------------------------------------------------------
+
+/// A state of the files to compare.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Point {
+    /// Where the branch left main (or last took it in).
+    Fork,
+    /// The last commit.
+    Head,
+    /// The files as they are, with what isn't committed.
+    Now,
+    /// Just before this commit: it is the first one that is seen.
+    Before(String),
+    /// Just after this commit.
+    Commit(String),
+    /// A branch, by its full name. As the first point: where the two parted.
+    Branch(String),
+    /// Exactly this revision, however it is written (a tag, `HEAD~3`).
+    Rev(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Range {
+    pub from: Point,
+    pub to: Point,
+}
+
+impl Range {
+    pub fn new(from: Point, to: Point) -> Range {
+        Range { from, to }
+    }
+}
+
+// ----- git ---------------------------------------------------------------------
+
+/// Reading a repository. Nothing here ever writes into it.
+#[derive(Clone, Debug)]
+pub enum GitOp {
+    /// The repository `path` is in.
+    Open { path: String },
+    /// The branch and the last commit, as they are now.
+    Repo,
+    /// What changed over `range`.
+    List { range: Range },
+    /// Read a file and compare it.
+    Load { file: Wanted },
+    /// What there is to choose from.
+    Points,
+    /// The commit a revision names.
+    Resolve { rev: String },
+}
+
+#[derive(Debug)]
+pub enum GitOutput {
+    Opened(Result<Repo, OpenError>),
+    Repo(Repo),
+    Listed(Result<Box<Listing>, ListError>),
+    Loaded(Box<Loaded>),
+    Points(Points),
+    Resolved(Option<Commit>),
+}
+
+impl Operation for GitOp {
+    type Output = GitOutput;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    NoGit,
+    NoFolder,
+    NotARepository,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListError {
+    /// There is no main to have left, or this is main.
+    NoFork,
+    /// This point is not in the repository (any more).
+    NoPoint(Point),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Repo {
+    /// The folder with the files.
+    pub root: String,
+    pub name: String,
+    /// `None`: no branch, a commit was checked out.
+    pub branch: Option<String>,
+    /// `None`: nothing was committed yet.
+    pub head: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Listing {
+    pub repo: Repo,
+    /// The branch the fork was looked for in, as people call it: `main`.
+    pub main: Option<String>,
+    /// The commit the comparison begins at, for what is said about it.
+    pub base: Option<Commit>,
+    /// Commits of this branch between the two points.
+    pub commits: u32,
+    /// Sorted as the tree is.
+    pub changes: Arc<Vec<Change>>,
+    pub tree: Arc<Tree>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Status {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+/// A changed file. Two that are equal have the same contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: Arc<str>,
+    /// What it was called, if it was called otherwise.
+    pub old_path: Option<Arc<str>>,
+    pub status: Status,
+    pub old: Option<Blob>,
+    pub new: Option<Blob>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blob {
+    pub mode: u32,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Object(String),
+    /// On the disk, when it looked like this.
+    File { modified: i128, size: u64, inode: u64 },
+}
+
+/// A file to read.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub path: Arc<str>,
+    /// `None`: it didn't change, it is only looked at.
+    pub change: Option<Change>,
+    /// The document on the screen: its lines are to be found in the new one.
+    pub before: Option<Arc<Doc>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub doc: Arc<Doc>,
+    /// Where each line of `Wanted::before` is now.
+    pub map: Option<Vec<u32>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    pub subject: String,
+    pub author: String,
+    /// Seconds since 1970.
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Points {
+    pub main: Option<String>,
+    /// Newest first; the first `own` of them are of this branch.
+    pub commits: Vec<Commit>,
+    pub own: usize,
+    pub branches: Vec<Branch>,
+    pub tags: Vec<(String, i64)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branch {
+    /// `refs/heads/fix`
+    pub full: String,
+    /// `fix`, `origin/fix`
+    pub name: String,
+    pub time: i64,
+    /// It is the one checked out here.
+    pub current: bool,
+    /// The other folder it is checked out in.
+    pub folder: Option<String>,
+}
+
+// ----- the rest ------------------------------------------------------------------
+
+/// Hear of changes in the folder; every answer says there were some. A new
+/// watch replaces the one before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchOp;
+
+impl Operation for WatchOp {
+    type Output = ();
+}
+
+/// What is kept about the reviews of a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreOp {
+    Load { root: String },
+    Save { root: String, text: String },
+}
+
+impl Operation for StoreOp {
+    type Output = Option<String>;
+}
+
+/// Answers after `ms`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeOp {
+    pub ms: u64,
+}
+
+impl Operation for TimeOp {
+    type Output = ();
+}

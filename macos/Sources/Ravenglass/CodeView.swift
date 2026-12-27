@@ -1,0 +1,862 @@
+// The file, one column from top to bottom. Every row on the screen is a
+// layer that keeps its identity: when old code opens, unchanged lines fold
+// or the agent rewrites the file, a row that the reader looks at stays at
+// the same place of the screen, and the others move to theirs.
+
+import AppKit
+import Islands
+import RavenglassRust
+
+final class CodeView: NSView, PageEvents, Styled {
+    struct State: Equatable {
+        var fold = false
+        /// Changes with the old code shown, folded places that were opened.
+        var old: Set<Int> = [], gaps: Set<Int> = []
+        var current: Int?
+    }
+
+    /// A character, wherever its line is now.
+    struct Place: Equatable {
+        var old: Bool, line: Int, unit: Int
+    }
+
+    struct Match: Equatable {
+        var line: Int, start: Int, length: Int
+    }
+
+    let scroll = PinnedScroll()
+    var send: (Input) -> Void = { _ in }
+    var onKey: (NSEvent) -> Bool = { _ in false }
+    var makeMenu: () -> NSMenu? = { nil }
+
+    private(set) var doc: Doc?
+    private(set) var path = ""
+    private(set) var column: Layout?
+    private(set) var state = State()
+    private var painter = CodePainter(size: Settings.codeSize)
+    private var shapes = Shapes()
+
+    // From the back to the front.
+    private let tints = CALayer(), marks = CALayer(), texts = CALayer(), lane = CALayer()
+    private var rows: [RowKey: RowLayer] = [:]
+    private var free: [RowLayer] = []
+    private var bands: [BandKey: Band] = [:]
+    private var hover: RowKey?
+    private var hoverChange: Int?
+
+    private(set) var selection: (from: Place, to: Place)?
+    private var unit: SelectUnit = .character
+    private var drag: Timer?
+    var matches: [Match] = [] { didSet { matchesByLine = Dictionary(grouping: matches.indices, by: { matches[$0].line }); drawMarks() } }
+    var match: Int? { didSet { drawMarks() } }
+    private var matchesByLine: [Int: [Int]] = [:]
+
+    /// Where the reader was before the last fold or before old code was
+    /// looked for; forgotten once the screen was moved.
+    private var place: (key: RowKey, y: CGFloat)?
+    private var told: (time: CFTimeInterval, timer: Timer?) = (0, nil)
+    private var laidWidth: CGFloat = 0
+
+    private var row: CGFloat { painter.row }
+
+    // ----- the measures --------------------------------------------------------
+
+    private let bar = CGRect(x: 10, y: 0, width: 3, height: 0)
+    private var numbersRight: CGFloat {
+        let n = max(doc?.new.count ?? 0, doc?.old.count ?? 0)
+        return 22 + CGFloat(max(3, String(n).count)) * painter.cell * (Settings.codeSize - 2) / Settings.codeSize
+    }
+    private var textLeft: CGFloat { (numbersRight + 16).rounded() }
+    private var cells: Int { max(20, Int((bounds.width - textLeft - 18) / painter.cell)) }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        addSubview(scroll)
+        for l in [tints, marks, texts, lane] {
+            l.anchorPoint = .zero
+            scroll.content.addSublayer(l)
+        }
+        scroll.page.events = self
+        scroll.onScroll = { [weak self] in self?.scrolled() }
+        scroll.onHand = { [weak self] in self?.place = nil }
+        scroll.onSettle = { [weak self] in self?.tell(now: true) }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.textArea)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // ----- what is shown ---------------------------------------------------------
+
+    /// Shows the open file as the core has it. `reveal` is given once, when
+    /// the core wants another place on the screen.
+    func show(_ next: Doc?, path: String, state new: State, reveal: RevealTarget?) {
+        guard let next else {
+            if doc != nil { swap(nil, path, new, .top) }
+            return
+        }
+        guard let doc, let layout = column, path == self.path else {
+            swap(next, path, new, reveal ?? .top)
+            return
+        }
+        if next.id != doc.id {
+            update(next, new, layout)
+        } else if new.fold != state.fold || new.old != state.old || new.gaps != state.gaps {
+            turn(new, layout)
+        } else if new.current != state.current {
+            state = new
+            recolour()
+        }
+        if let reveal { go(reveal, soft: true) }
+    }
+
+    /// Another file.
+    private func swap(_ next: Doc?, _ path: String, _ new: State, _ target: RevealTarget) {
+        let ghost = CALayer(), before = scroll.offset
+        ghost.anchorPoint = .zero
+        Motion.still {
+            for l in Array(tints.sublayers ?? []) + Array(rows.values) + Array(lane.sublayers ?? []) { ghost.addSublayer(l) }
+        }
+        (rows, bands) = ([:], [:])
+        (doc, self.path, state, selection, place, hover, hoverChange) = (next, path, new, nil, nil, nil, nil)
+        (matches, match) = ([], nil)
+        shapes = Shapes()
+        column = next.map(make)
+        scroll.place(height: height, offset: 0)
+        go(target, soft: false)
+        tile()
+        if ghost.sublayers != nil, window != nil {
+            Motion.still {
+                ghost.position.y = scroll.offset - before
+                scroll.content.addSublayer(ghost)
+            }
+            Motion.remove(ghost)
+        }
+        setAccessibilityLabel(path)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    private func make(_ doc: Doc) -> Layout {
+        laidWidth = bounds.width
+        return Layout(doc: doc, width: cells, fold: state.fold, old: state.old, open: state.gaps, shapes: shapes)
+    }
+
+    private var height: CGFloat { CGFloat(column?.rows ?? 0) * row }
+
+    /// The agent wrote the file: its lines are found again in the new text.
+    private func update(_ next: Doc, _ new: State, _ old: Layout) {
+        let map = next.core.linesFrom(earlier: old.doc.core).numbers
+        let sameOld = old.doc.old.count == next.old.count && old.doc.core.text(old: true) == next.core.text(old: true)
+        (doc, state) = (next, new)
+        shapes = Shapes()
+        let layout = make(next)
+        let rekey = { (k: RowKey) -> RowKey? in
+            switch k.kind {
+            case .new: Int(k.line) < map.count && map[Int(k.line)] != .max ? RowKey(kind: .new, line: Int32(map[Int(k.line)]), part: k.part) : nil
+            case .old: sameOld ? k : nil
+            case .gap: nil
+            }
+        }
+        (selection, matches, match) = (nil, [], nil)
+        change(to: layout, pin(old, layout, rekey), rekey)
+    }
+
+    /// Old code, folds: another view of the same text.
+    private func turn(_ new: State, _ old: Layout) {
+        let was = state
+        state = new
+        let layout = make(old.doc)
+        let flipped = was.old.symmetricDifference(new.old), top = scroll.offset
+        if was.fold == new.fold, was.gaps == new.gaps, flipped.count == 1, let c = flipped.first, let a = old.extent(of: c)?.lowerBound, let b = layout.extent(of: c)?.lowerBound {
+            let y = CGFloat(a) * row - top, opens = new.old.contains(c)
+            if y > -row / 2, y < scroll.view - row {
+                // In place: what is over the change stays, the rest makes way.
+                change(to: layout, (a, b))
+                if opens, y > scroll.view - 4 * row { go(.change(change: UInt32(c)), soft: true) }
+            } else if opens {
+                // The change begins off the screen: show it, and come back after.
+                let here = seen(old).first
+                change(to: layout, pin(old, layout))
+                go(.change(change: UInt32(c)), soft: true)
+                place = here
+            } else if let place, let to = layout.top(of: place.key) {
+                change(to: layout, (a, b))
+                scroll.glide(to: CGFloat(to) * row - place.y)
+                self.place = nil
+            } else {
+                change(to: layout, pin(old, layout) ?? (a, b))
+            }
+            return
+        }
+        if was.fold == new.fold, let gap = new.gaps.subtracting(was.gaps).first, let lines = old.gaps[gap], let a = old.top(of: RowKey(kind: .gap, line: Int32(gap))), let b = layout.top(of: RowKey(kind: .new, line: Int32(lines.lowerBound))) {
+            change(to: layout, (a, b))
+            return
+        }
+        if was.fold, !new.fold, let place, let b = layout.top(of: place.key) {
+            // Back to the very place it was folded at.
+            change(to: layout, offset: CGFloat(b) * row - place.y)
+            self.place = nil
+            return
+        }
+        let here = seen(old).first
+        change(to: layout, pin(old, layout))
+        if new.fold { place = here }
+    }
+
+    /// The rows on the screen, whole ones, and how far they are from its top.
+    private func seen(_ layout: Layout) -> [(key: RowKey, y: CGFloat)] {
+        let top = scroll.offset
+        guard layout.rows > 0 else { return [] }
+        let first = max(0, Int((top / row).rounded(.up))), last = min(layout.rows, Int((top + scroll.view) / row))
+        guard first < last else { return [] }
+        return (first..<last).compactMap { r in layout.key(atRow: r).map { ($0, CGFloat(r) * row - top) } }
+    }
+
+    /// A row that is held, by its number before and after: the change that is
+    /// read, if it is on the screen, else the first row that is still there.
+    private func pin(_ old: Layout, _ new: Layout, _ rekey: ((RowKey) -> RowKey?)? = nil) -> (Int, Int)? {
+        let there = { (k: RowKey) -> Int? in (rekey == nil ? k : rekey?(k)).flatMap(new.top) }
+        let seen = seen(old)
+        guard let first = seen.first, let last = seen.last else { return nil }
+        let rowOf = { (y: CGFloat) in Int(((y + self.scroll.offset) / self.row).rounded()) }
+        if let c = state.current, c < old.doc.changes.count, let e = old.extent(of: c), e.lowerBound >= rowOf(first.y), e.lowerBound <= rowOf(last.y) {
+            for r in e.lowerBound..<max(e.upperBound, e.lowerBound + 1) {
+                if let k = old.key(atRow: r), k.kind == .new, let b = there(k) { return (r, b) }
+            }
+        }
+        for (k, y) in seen {
+            if let b = there(k) { return (rowOf(y), b) }
+        }
+        // All that is seen is folded now: the fold takes its place.
+        let line = old.line(atRow: rowOf(first.y))
+        if rekey == nil, let g = new.gap(with: line), let b = new.top(of: RowKey(kind: .gap, line: Int32(g))) { return (rowOf(first.y) + max(0, seen.count / 2 - 1), b) }
+        return nil
+    }
+
+    private func change(to new: Layout, _ pin: (Int, Int)?, _ rekey: ((RowKey) -> RowKey?)? = nil, soft: Bool = true) {
+        let offset = pin.map { scroll.offset + CGFloat($0.1 - $0.0) * row } ?? min(scroll.offset, max(0, CGFloat(new.rows) * row + scroll.tail - scroll.view))
+        change(to: new, offset: offset, rekey, soft: soft)
+    }
+
+    /// Puts the new layout under the reader's eyes, everything moving from
+    /// where it was to where it is.
+    private func change(to new: Layout, offset after: CGFloat, _ rekey: ((RowKey) -> RowKey?)? = nil, soft: Bool = true) {
+        let old = column, before = scroll.offset, row = row, view = scroll.view
+        let going = scroll.isGliding ? scroll.settled - before : nil
+        var was: [RowKey: RowLayer] = [:], gone: [RowLayer] = []
+        for (k, l) in rows {
+            if let rekey {
+                if let n = rekey(k) { was[n] = l } else { gone.append(l) }
+            } else {
+                was[k] = l
+            }
+        }
+        var bandsWere: [BandKey: Band] = [:]
+        for (k, b) in bands {
+            let n = rekey == nil ? k : k.kind == .gap ? nil : rekey?(RowKey(kind: k.kind, line: Int32(k.first))).map { BandKey(kind: k.kind, first: Int($0.line)) }
+            if let n, bandsWere[n] == nil { bandsWere[n] = b } else { drop(b, before - after) }
+        }
+        column = new
+        scroll.place(height: CGFloat(new.rows) * row, offset: after)
+        let from = { (y: CGFloat, to: CGFloat) in min(max((y - before) - (to - after), -view), view) }
+        rows = [:]
+        Motion.still {
+            for (key, r) in visible(new) {
+                let y = CGFloat(r) * row
+                if let l = was.removeValue(forKey: key) {
+                    let delta = from(l.position.y, y)
+                    put(l, key, y, redraw: rekey != nil || l.width != bounds.width)
+                    rows[key] = l
+                    if soft { Motion.move(l, from: delta) }
+                } else {
+                    let l = layer()
+                    put(l, key, y, redraw: true)
+                    rows[key] = l
+                    guard soft else { continue }
+                    if rekey == nil, let r = old?.top(of: key) { Motion.move(l, from: from(CGFloat(r) * row, y)) } else { Motion.fadeIn(l) }
+                }
+            }
+            for (key, l) in was {
+                if soft, let r = new.top(of: key) {
+                    let y = CGFloat(r) * row, delta = from(l.position.y, y)
+                    // Only as far as it is seen.
+                    l.position.y = l.position.y - before + after - delta
+                    Motion.move(l, from: delta) { [weak self] in self?.retire(l) }
+                } else {
+                    gone.append(l)
+                }
+            }
+            for l in gone {
+                l.position.y += after - before
+                if soft { Motion.remove(l) { [weak self] in self?.retire(l) } } else { retire(l) }
+            }
+            bands = [:]
+            drawBands(bandsWere, soft: soft, shift: after - before)
+        }
+        drawMarks()
+        if let going { scroll.glide(to: scroll.offset + going) }
+    }
+
+    // ----- where to -----------------------------------------------------------------
+
+    func go(_ target: RevealTarget, soft: Bool) {
+        guard let layout = column else { return }
+        var to: CGFloat
+        switch target {
+        case .top: to = 0
+        case let .place(line, shift):
+            let known = layout.top(of: RowKey(kind: .new, line: Int32(line))) ?? layout.gap(with: Int(line)).flatMap { layout.top(of: RowKey(kind: .gap, line: Int32($0))) }
+            to = CGFloat(known ?? 0) * row + CGFloat(shift)
+        case let .change(change):
+            guard let e = layout.extent(of: Int(change)) else { return }
+            let a = CGFloat(e.lowerBound) * row, b = CGFloat(max(e.upperBound, e.lowerBound + 1)) * row, now = scroll.settled
+            let margin = min(2 * row, scroll.view / 8)
+            if soft, a >= now + margin, b <= now + scroll.view - margin { return }
+            to = b - a > 0.7 * scroll.view ? a - 3 * row : a - (0.25 * scroll.view).rounded()
+        }
+        place = nil
+        to = min(max(to, 0), scroll.limit)
+        if soft { scroll.glide(to: to) } else { scroll.place(height: height, offset: to) }
+    }
+
+    /// On through the change that is read, if it doesn't fit; `false`: it is
+    /// seen to its end.
+    func page(forward: Bool) -> Bool {
+        guard let layout = column, let c = state.current, let e = layout.extent(of: c) else { return false }
+        let a = CGFloat(e.lowerBound) * row, b = CGFloat(e.upperBound) * row, now = scroll.settled, view = scroll.view
+        guard a < now + view, b > now else { return false }
+        if forward, b > now + view - row {
+            scroll.glide(to: min(now + view - 3 * row, b - view + 3 * row))
+        } else if !forward, a < now {
+            scroll.glide(to: max(now - view + 3 * row, a - 3 * row))
+        } else {
+            return false
+        }
+        place = nil
+        return true
+    }
+
+    func move(rows n: CGFloat) { hand(scroll.settled + n * row) }
+    func move(pages n: CGFloat) { hand(scroll.settled + n * (scroll.view - 2 * row)) }
+    func move(toEnd: Bool) { hand(toEnd ? scroll.limit : 0) }
+
+    private func hand(_ to: CGFloat) {
+        place = nil
+        scroll.glide(to: min(max(to, 0), scroll.limit))
+    }
+
+    /// What of the file is on the screen, or will be in a moment.
+    var sight: Sight {
+        guard let layout = column, layout.rows > 0 else { return Sight(top: 0, bottom: 0, shift: 0) }
+        let y = scroll.settled
+        let r = min(max(0, Int(y / row)), layout.rows - 1), last = min(max(0, Int((y + scroll.view) / row) - 1), layout.rows - 1)
+        let i = layout.items[layout.index(atRow: r)]
+        let shift = layout.doc.isGone ? y : i.kind == .new ? y - CGFloat(i.top) * row : 0
+        return Sight(top: UInt32(layout.line(atRow: r)), bottom: UInt32(layout.line(atRow: max(r, last))), shift: Float(shift))
+    }
+
+    private func scrolled() {
+        tile()
+        if !scroll.isGliding { tell(now: false) }
+        if hover != nil || hoverChange != nil { moved(at: pointer) }
+    }
+
+    /// Says where the reader is, not more often than the eye would notice.
+    func tell(now: Bool) {
+        guard let doc else { return }
+        told.timer?.invalidate()
+        told.timer = nil
+        let t = CACurrentMediaTime()
+        if now || t - told.time > 0.08 {
+            told.time = t
+            send(.scrolled(document: doc.id, sight: sight))
+        } else {
+            told.timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.tell(now: true) } }
+        }
+    }
+
+    /// Before a step: the core has to know what the reader sees.
+    func flush() {
+        if told.timer != nil { tell(now: true) }
+    }
+
+    // ----- rows ---------------------------------------------------------------------
+
+    private func visible(_ layout: Layout) -> [(RowKey, Int)] {
+        guard layout.rows > 0, scroll.view > 0 else { return [] }
+        let first = max(0, Int(scroll.offset / row) - 1), last = min(layout.rows, Int((scroll.offset + scroll.view) / row) + 2)
+        guard first < last else { return [] }
+        var out: [(RowKey, Int)] = []
+        var i = layout.index(atRow: first)
+        while i < layout.items.count, Int(layout.items[i].top) < last {
+            let item = layout.items[i]
+            if item.kind == .gap {
+                out.append((RowKey(kind: .gap, line: item.line), Int(item.top)))
+            } else {
+                for p in max(0, Int32(first) - item.top)..<min(item.rows, Int32(last) - item.top) {
+                    out.append((RowKey(kind: item.kind, line: item.line, part: p), Int(item.top + p)))
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+
+    /// Makes the rows that came on the screen, takes back those that left it.
+    private func tile() {
+        guard let layout = column else { drawMarks(); return }
+        Motion.still {
+            var next: [RowKey: RowLayer] = [:], missing: [(RowKey, Int)] = []
+            for (key, r) in visible(layout) {
+                if let l = rows.removeValue(forKey: key) { next[key] = l } else { missing.append((key, r)) }
+            }
+            for l in rows.values { retire(l) }
+            for (key, r) in missing {
+                let l = layer()
+                put(l, key, CGFloat(r) * row, redraw: true)
+                next[key] = l
+            }
+            rows = next
+            let were = bands
+            bands = [:]
+            drawBands(were, soft: false, shift: 0)
+        }
+        drawMarks()
+    }
+
+    private func layer() -> RowLayer {
+        let l = free.popLast() ?? RowLayer()
+        l.removeAllAnimations()
+        (l.owner, l.opacity, l.contentsScale) = (self, 1, window?.backingScaleFactor ?? 2)
+        texts.addSublayer(l)
+        return l
+    }
+
+    private func put(_ l: RowLayer, _ key: RowKey, _ y: CGFloat, redraw: Bool) {
+        let size = CGSize(width: bounds.width, height: key.kind == .gap ? 2 * row : row)
+        if l.bounds.size != size { l.bounds.size = size }
+        (l.key, l.width, l.position) = (key, size.width, CGPoint(x: 0, y: y))
+        if redraw { l.setNeedsDisplay() }
+    }
+
+    private func retire(_ l: RowLayer) {
+        guard l.superlayer != nil || !free.contains(where: { $0 === l }) else { return }
+        l.removeAllAnimations()
+        l.removeFromSuperlayer()
+        if free.count < 80 { free.append(l) }
+    }
+
+    final class RowLayer: CALayer {
+        weak var owner: CodeView?
+        var key = RowKey(kind: .new, line: 0)
+        var width: CGFloat = 0
+
+        override init() {
+            super.init()
+            anchorPoint = .zero
+            contentsFormat = .RGBA8Uint
+        }
+        override init(layer: Any) { super.init(layer: layer) }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func draw(in ctx: CGContext) {
+            MainActor.assumeIsolated { owner?.paint(self, ctx) }
+        }
+    }
+
+    private func paint(_ l: RowLayer, _ ctx: CGContext) {
+        guard let layout = column, let doc else { return }
+        let look = Look.now, line = Int(l.key.line)
+        if l.key.kind == .gap {
+            guard let lines = layout.gaps[line] else { return }
+            paintGap(ctx, doc, lines, last: line == doc.changes.count, isHot: hover == l.key, look)
+            return
+        }
+        let isOld = l.key.kind == .old, side = isOld ? doc.old : doc.new
+        guard line < side.count else { return }
+        let shape = shapes.of(side, isOld, line, layout.width), part = Int(l.key.part)
+        guard part < shape.breaks.count else { return }
+        if part == 0 { painter.number(ctx, line + 1, right: numbersRight, colour: isOld ? look.removed.words : look.faint) }
+        let range = shape.units(ofRow: part), colour = isOld ? look.removed.words : look.modified.words
+        side.words.each(line) { start, length, _ in
+            let a = max(start, range.lowerBound), b = min(start + length, range.upperBound)
+            guard a < b else { return }
+            let x = textLeft + CGFloat(shape.x(a, inRow: part)) * painter.cell, w = CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell
+            ctx.setFillColor(colour)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: x - 1, y: 1, width: w + 2, height: row - 2), cornerWidth: 3, cornerHeight: 3, transform: nil))
+            ctx.fillPath()
+        }
+        painter.text(ctx, shape, part: part, side: side, line: line, x: textLeft, look: look)
+    }
+
+    private func paintGap(_ ctx: CGContext, _ doc: Doc, _ lines: Range<Int>, last: Bool, isHot: Bool, _ look: Look) {
+        let h = row + 8, y = (2 * row - h) / 2
+        ctx.setFillColor(isHot ? look.rowHover : look.fill)
+        ctx.addPath(CGPath(roundedRect: CGRect(x: textLeft - 10, y: y, width: bounds.width - textLeft - 8, height: h), cornerWidth: Island.Radius.row, cornerHeight: Island.Radius.row, transform: nil))
+        ctx.fillPath()
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: y)
+        let w = CodePainter.words(ctx, count("%lld unchanged lines", lines.count), font: Island.Text.small.font, colour: look.dim, x: textLeft, height: h)
+        // Where the lines after it are.
+        if !last, let scope = doc.core.scope(line: UInt32(lines.upperBound)), Int(scope) < lines.upperBound {
+            let s = doc.new.string(Int(scope)).trimmingCharacters(in: .whitespaces), x = textLeft + w + 14
+            CodePainter.words(ctx, s, font: painter.small as NSFont, colour: look.faint, x: x, height: h, room: bounds.width - x - 28)
+        }
+        ctx.restoreGState()
+    }
+
+    // ----- the side: what changed ------------------------------------------------------
+
+    /// Lines of a change that stand together; a cut has the kind of a gap.
+    struct BandKey: Hashable {
+        var kind: RowKey.Kind, first: Int
+    }
+
+    struct Band {
+        let tint, bar: CALayer
+        var change: Int
+    }
+
+    private func drawBands(_ were: [BandKey: Band], soft: Bool, shift: CGFloat) {
+        guard let layout = column else { return }
+        var were = were
+        let top = Int(scroll.offset / row) - 2, bottom = Int((scroll.offset + scroll.view) / row) + 2
+        let draw = { [self] (key: BandKey, change: Int, first: Int, count: Int) in
+            guard first < bottom, first + max(count, 1) > top else { return }
+            let y = CGFloat(first) * row, h = CGFloat(count) * row
+            let tint = CGRect(x: 0, y: y, width: bounds.width, height: h)
+            let side = key.kind == .gap ? CGRect(x: bar.minX, y: y - 1.5, width: 12, height: 3) : CGRect(x: bar.minX, y: y + 1.5, width: hoverChange == change ? 5 : bar.width, height: h - 3)
+            if var b = were.removeValue(forKey: key) {
+                for (l, to) in [(b.tint, tint), (b.bar, side)] where soft {
+                    Motion.move(l, from: l.position.y - to.minY + shift)
+                    Motion.move(l, "bounds.size.height", from: l.bounds.height - to.height)
+                }
+                (b.tint.position, b.tint.bounds.size) = (tint.origin, tint.size)
+                (b.bar.position, b.bar.bounds.size) = (side.origin, side.size)
+                b.change = change
+                bands[key] = b
+            } else {
+                let b = Band(tint: CALayer(), bar: CALayer(), change: change)
+                for l in [b.tint, b.bar] { l.anchorPoint = .zero }
+                (b.tint.position, b.tint.bounds.size) = (tint.origin, tint.size)
+                (b.bar.position, b.bar.bounds.size, b.bar.cornerRadius) = (side.origin, side.size, 1.5)
+                tints.addSublayer(b.tint)
+                lane.addSublayer(b.bar)
+                if soft { Motion.fadeIn(b.tint); Motion.fadeIn(b.bar) }
+                bands[key] = b
+            }
+            paint(bands[key]!, key)
+        }
+        for b in layout.blocks { draw(BandKey(kind: b.kind, first: b.first), b.change, b.top, b.rows) }
+        for c in layout.cuts { draw(BandKey(kind: .gap, first: layout.doc.changes[c.change].new.lowerBound), c.change, c.top, 0) }
+        for b in were.values { soft ? drop(b, -shift) : [b.tint, b.bar].forEach { $0.removeFromSuperlayer() } }
+    }
+
+    /// Lets it fade where it is seen.
+    private func drop(_ b: Band, _ shift: CGFloat) {
+        for l in [b.tint, b.bar] {
+            Motion.still { l.position.y -= shift }
+            Motion.remove(l)
+        }
+    }
+
+    private func paint(_ b: Band, _ key: BandKey) {
+        guard let doc else { return }
+        let look = Look.now, c = doc.changes[b.change]
+        let shades = key.kind != .new ? look.removed : c.old.isEmpty ? look.added : look.modified
+        // A new file is all new: a tint would say nothing.
+        b.tint.backgroundColor = doc.isNew || doc.isGone || key.kind == .gap ? nil : shades.lines
+        b.bar.backgroundColor = shades.bar
+        b.bar.opacity = b.change == state.current || b.change == hoverChange ? 1 : 0.4
+    }
+
+    private func recolour() {
+        for (k, b) in bands { paint(b, k) }
+    }
+
+    func restyle() {
+        painter = CodePainter(size: Settings.codeSize)
+        guard doc != nil else { return }
+        Motion.still { recolour() }
+        if abs(CGFloat(column?.rows ?? 0) * row - scroll.height) > 0.5 || cells != column?.width { relayout() }
+        for l in rows.values { l.setNeedsDisplay() }
+        drawMarks()
+    }
+
+    // ----- size ----------------------------------------------------------------------------
+
+    /// The view's top is about to come down by this much, or go up: the
+    /// text is to stay where it is in the window.
+    var topMoves: CGFloat = 0
+
+    override func layout() {
+        super.layout()
+        let y = scroll.frame.height == 0 ? 0 : scroll.offset + topMoves
+        topMoves = 0
+        scroll.frame = bounds
+        scroll.tail = max(Island.Page.bottom, (bounds.height * 0.4).rounded())
+        guard doc != nil else { return }
+        if bounds.width != laidWidth { relayout() } else { scroll.place(height: height, offset: y) ; tile() }
+    }
+
+    /// The same content in another width or another size of the font.
+    private func relayout() {
+        guard let doc, let old = column, bounds.width > 0 else { return }
+        let known = scroll.height / CGFloat(max(old.rows, 1)), first = max(0, Int((scroll.offset / known).rounded(.down)))
+        let key = old.key(atRow: first), y = scroll.offset - CGFloat(first) * known
+        laidWidth = bounds.width
+        let new = Layout(doc: doc, width: cells, fold: state.fold, old: state.old, open: state.gaps, shapes: shapes)
+        let to = key.flatMap(new.top).map { CGFloat($0) * row + y } ?? scroll.offset
+        (rows.values).forEach(retire)
+        rows = [:]
+        column = new
+        scroll.place(height: height, offset: to)
+        tile()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        for l in rows.values {
+            l.contentsScale = window?.backingScaleFactor ?? 2
+            l.setNeedsDisplay()
+        }
+    }
+
+    // ----- selecting ---------------------------------------------------------------------------
+
+    enum SelectUnit { case character, word, line }
+
+    private var pointer: NSPoint? {
+        guard let window else { return nil }
+        let p = scroll.page.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return scroll.page.visibleRect.contains(p) ? p : nil
+    }
+
+    private func item(at p: NSPoint) -> (Layout, Int)? {
+        guard let layout = column, layout.rows > 0 else { return nil }
+        return (layout, Int(((p.y - scroll.above) / row).rounded(.down)))
+    }
+
+    private func place(at p: NSPoint) -> Place? {
+        guard let (layout, r) = item(at: p), let doc else { return nil }
+        if r < 0 { return layout.items.first.map { Place(old: $0.kind == .old, line: Int($0.line), unit: 0) } }
+        var i = layout.index(atRow: min(r, layout.rows - 1))
+        if layout.items[i].kind == .gap { i = min(i + 1, layout.items.count - 1) }
+        let item = layout.items[i], isOld = item.kind == .old, side = isOld ? doc.old : doc.new
+        guard item.kind != .gap else { return nil }
+        let shape = shapes.of(side, isOld, Int(item.line), layout.width)
+        if r >= layout.rows { return Place(old: isOld, line: Int(item.line), unit: shape.units.count) }
+        let part = min(max(r - Int(item.top), 0), shape.breaks.count - 1)
+        return Place(old: isOld, line: Int(item.line), unit: shape.unit(atX: Double((p.x - textLeft) / painter.cell), inRow: part))
+    }
+
+    private func order(_ a: Place) -> (Int, Int) { (column?.index(of: a.old ? .old : .new, a.line) ?? -1, a.unit) }
+
+    /// The selection from its beginning to its end, by items of the layout.
+    private var selected: (from: (Int, Int), to: (Int, Int))? {
+        guard let s = selection, let doc else { return nil }
+        var a = order(s.from), b = order(s.to)
+        guard a.0 >= 0, b.0 >= 0 else { return nil }
+        if a > b { Swift.swap(&a, &b) }
+        guard let layout = column else { return nil }
+        let text = { (i: Int) -> [UInt16] in
+            let item = layout.items[i]
+            return Array((item.kind == .old ? doc.old : doc.new).string(Int(item.line)).utf16)
+        }
+        switch unit {
+        case .character: break
+        case .word:
+            a.1 = Self.word(text(a.0), a.1).lowerBound
+            b.1 = Self.word(text(b.0), b.1).upperBound
+        case .line: (a.1, b.1) = (0, text(b.0).count + 1)
+        }
+        return a == b ? nil : (a, b)
+    }
+
+    static func word(_ units: [UInt16], _ at: Int) -> Range<Int> {
+        let kind = { (u: UInt16) -> Int in
+            if u == 32 || u == 9 { return 0 }
+            return u == 95 || Unicode.Scalar(u).map { CharacterSet.alphanumerics.contains($0) } ?? true ? 1 : 2
+        }
+        guard !units.isEmpty else { return 0..<0 }
+        let i = min(at, units.count - 1), k = kind(units[i])
+        var a = i, b = i + 1
+        while a > 0, kind(units[a - 1]) == k, k != 2 { a -= 1 }
+        while b < units.count, kind(units[b]) == k, k != 2 { b += 1 }
+        return a..<b
+    }
+
+    func down(_ e: NSEvent, at p: NSPoint) {
+        window?.makeFirstResponder(self)
+        if let (layout, r) = item(at: p), r >= 0, r < layout.rows {
+            let i = layout.items[layout.index(atRow: r)]
+            if i.kind == .gap { send(.openGap(change: UInt32(i.line))); return }
+        }
+        if let c = change(atSide: p) { send(.toggleOld(change: UInt32(c))); return }
+        guard let at = place(at: p) else { return }
+        unit = e.clickCount >= 3 ? .line : e.clickCount == 2 ? .word : .character
+        selection = e.modifierFlags.contains(.shift) && selection != nil ? (selection!.from, at) : (at, at)
+        drawMarks()
+    }
+
+    func dragged(_ e: NSEvent, at p: NSPoint) {
+        guard selection != nil else { return }
+        if let at = place(at: p) { selection?.to = at }
+        drawMarks()
+        // Past the edge: on and on, the faster the farther.
+        let y = p.y - scroll.contentView.bounds.minY, over = y < 0 ? y : max(0, y - scroll.view)
+        drag?.invalidate()
+        drag = nil
+        guard over != 0 else { return }
+        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window else { return }
+                let to = min(max(self.scroll.offset + over / 4, 0), self.scroll.limit)
+                self.scroll.place(height: self.height, offset: to)
+                self.scrolled()
+                if let at = self.place(at: self.scroll.page.convert(window.mouseLocationOutsideOfEventStream, from: nil)) { self.selection?.to = at }
+                self.drawMarks()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        drag = timer
+    }
+
+    func up(_ e: NSEvent, at p: NSPoint) {
+        drag?.invalidate()
+        drag = nil
+    }
+
+    /// The change whose bar is under the pointer, if it has old code to show.
+    private func change(atSide p: NSPoint) -> Int? {
+        guard p.x < numbersRight + 4, let (layout, r) = item(at: p), let doc, !doc.isGone else { return nil }
+        let y = (p.y - scroll.above) / row
+        if let c = layout.cuts.first(where: { abs(CGFloat($0.top) - y) < 0.5 }) { return c.change }
+        guard r >= 0, r < layout.rows else { return nil }
+        let c = Int(layout.items[layout.index(atRow: r)].change)
+        return c >= 0 && !doc.changes[c].old.isEmpty ? c : nil
+    }
+
+    func moved(at p: NSPoint?) {
+        var key: RowKey?, side: Int?
+        if let p, let (layout, r) = item(at: p) {
+            if r >= 0, r < layout.rows, layout.items[layout.index(atRow: r)].kind == .gap { key = RowKey(kind: .gap, line: layout.items[layout.index(atRow: r)].line) }
+            side = change(atSide: p)
+            (key != nil || side != nil ? NSCursor.pointingHand : p.x > numbersRight + 4 ? .iBeam : .arrow).set()
+        }
+        if key != hover {
+            let was = hover
+            hover = key
+            for k in [was, key] { k.flatMap { rows[$0] }?.setNeedsDisplay() }
+        }
+        if side != hoverChange {
+            hoverChange = side
+            scroll.page.toolTip = side.map { tr(state.old.contains($0) ? "Hide the old code" : "Show the old code") }
+            for (k, b) in bands {
+                if k.kind != .gap { b.bar.bounds.size.width = b.change == side ? 5 : bar.width }
+                paint(b, k)
+            }
+        }
+    }
+
+    func menu(at p: NSPoint) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        return makeMenu()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !onKey(event) { super.keyDown(with: event) }
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let s = selectedText else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard let layout = column, let doc, let a = layout.items.first(where: { $0.kind != .gap }), let b = layout.items.last(where: { $0.kind != .gap }) else { return }
+        unit = .character
+        selection = (Place(old: a.kind == .old, line: Int(a.line), unit: 0), Place(old: b.kind == .old, line: Int(b.line), unit: (b.kind == .old ? doc.old : doc.new).string(Int(b.line)).utf16.count))
+        drawMarks()
+    }
+
+    var selectedText: String? {
+        guard let s = selected, let layout = column, let doc else { return nil }
+        var out = ""
+        for i in s.from.0...s.to.0 where layout.items[i].kind != .gap {
+            let item = layout.items[i], units = Array((item.kind == .old ? doc.old : doc.new).string(Int(item.line)).utf16)
+            let a = i == s.from.0 ? min(s.from.1, units.count) : 0, b = i == s.to.0 ? min(s.to.1, units.count) : units.count
+            out += String(decoding: units[min(a, b)..<b], as: UTF16.self)
+            if i < s.to.0 || s.to.1 > units.count { out += "\n" }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    // ----- what is found and selected ----------------------------------------------------------------
+
+    /// Shades behind the text of the rows on the screen.
+    private func drawMarks() {
+        var rects: [(CGRect, CGColor, CGFloat)] = []
+        let look = Look.now
+        if let layout = column, let doc, selection != nil || !matches.isEmpty {
+            let s = selected
+            for (key, r) in visible(layout) where key.kind != .gap {
+                let isOld = key.kind == .old, line = Int(key.line), i = layout.index(atRow: r)
+                let found = isOld ? nil : matchesByLine[line], isIn = s.map { i >= $0.from.0 && i <= $0.to.0 } ?? false
+                guard isIn || found != nil else { continue }
+                let shape = shapes.of(isOld ? doc.old : doc.new, isOld, line, layout.width), part = Int(key.part), range = shape.units(ofRow: part)
+                let rect = { [self] (a: Int, b: Int, more: CGFloat) in
+                    CGRect(x: textLeft + CGFloat(shape.x(a, inRow: part)) * painter.cell, y: CGFloat(r) * row, width: CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell + more, height: row)
+                }
+                for m in found ?? [] {
+                    let a = max(matches[m].start, range.lowerBound), b = min(matches[m].start + matches[m].length, range.upperBound)
+                    if a < b { rects.append((rect(a, b, 0).insetBy(dx: -1, dy: 1), m == match ? look.accent.copy(alpha: 0.45)! : look.highlight, 3)) }
+                }
+                if isIn, let s {
+                    let a = max(i == s.from.0 ? s.from.1 : 0, range.lowerBound), end = i == s.to.0 ? s.to.1 : .max, b = min(end, range.upperBound)
+                    if a <= b, !(a == b && end <= range.upperBound) { rects.append((rect(a, b, end > shape.units.count && part == shape.breaks.count - 1 ? painter.cell / 2 : 0), look.selection, 0)) }
+                }
+            }
+        }
+        Motion.still {
+            let have = marks.sublayers ?? []
+            for (i, r) in rects.enumerated() {
+                let l = i < have.count ? have[i] : CALayer()
+                if i >= have.count { marks.addSublayer(l) }
+                (l.frame, l.backgroundColor, l.cornerRadius, l.isHidden) = (r.0, r.1, r.2, false)
+            }
+            for l in have.dropFirst(rects.count) { l.isHidden = true }
+        }
+    }
+
+    /// Shows a match; the lines round it are unfolded if need be.
+    func show(match i: Int) {
+        guard let layout = column, matches.indices.contains(i) else { return }
+        match = i
+        let line = matches[i].line
+        if let gap = layout.gap(with: line) { send(.openGap(change: UInt32(gap))); return }
+        guard let top = layout.top(of: RowKey(kind: .new, line: Int32(line))) else { return }
+        let y = CGFloat(top) * row, now = scroll.settled
+        if y < now + 2 * row || y > now + scroll.view - 4 * row { hand(y - (scroll.view * 0.35).rounded()) }
+    }
+
+    override func accessibilityValue() -> Any? {
+        guard let doc else { return nil }
+        return String(decoding: doc.core.text(old: doc.isGone), as: UTF8.self)
+    }
+
+    // ----- for the self-check ------------------------------------------------------------------------------
+
+    /// Where the rows are on the screen, by what they are.
+    var picture: [RowKey: CGFloat] {
+        guard let layout = column else { return [:] }
+        return Dictionary(seen(layout).map { ($0.key, $0.y) }, uniquingKeysWith: { a, _ in a })
+    }
+}

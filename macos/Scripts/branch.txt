@@ -1,0 +1,30 @@
+# Another branch is taken while the review is open: it is that one's now.
+open $SHOP
+key return
+wait
+expect changed 5
+key r
+until read 1
+key ] ]
+until path Sources/Billing/Tax.swift
+wait
+run git stash -qu; git switch -q main
+until stage proposal
+wait
+print stage changed trouble
+shot on-main
+run git switch -q discounts; git stash pop -q
+until stage review
+until changed 5
+wait
+expect path Sources/Billing/Tax.swift
+expect read 1
+# The branch gets another name: nothing changes on the screen.
+hold
+run git branch -m better
+wait 700
+wait
+expect stage review
+expect read 1
+held code
+held tree

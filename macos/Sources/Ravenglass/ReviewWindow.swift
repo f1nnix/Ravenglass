@@ -73,6 +73,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     private func send(_ i: Input) { core.send(input: i) }
 
+    /// A script clicks at places it counted in a window of its size, so that
+    /// is kept on a screen that is smaller, as a build server's is.
+    override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect {
+        Script.isOn ? frame : super.constrainFrameRect(frame, to: screen)
+    }
+
     private weak var pressed: Pressable?
 
     /// In a window that isn't in front the system keeps the first click on

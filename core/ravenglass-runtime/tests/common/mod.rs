@@ -62,7 +62,10 @@ pub fn said(l: &Listing) -> Vec<String> {
 }
 
 pub fn run(at: &Path, args: &[&str]) -> String {
+    // After a commit git looks after its files in the background, and its lock
+    // would be taken for something the app wrote.
     let out = Command::new("git")
+        .args(["-c", "maintenance.auto=false"])
         .args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
         .args(args)
         .current_dir(at)

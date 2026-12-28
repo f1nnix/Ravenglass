@@ -250,6 +250,9 @@ import RavenglassRust
         case "fold": "\(s?.fold ?? false)"
         case "closed": o.map { $0.closed.map(String.init).joined(separator: ",") } ?? ""
         case "all": "\(s?.all ?? false)"
+        case "shows": "\(s?.showRead ?? false)"
+        // Below 0: empty room over the first row.
+        case "list": "\(Int(window.tree.scroll.offset.rounded()))"
         case "rows": "\(window.tree.rows.count)"
         case "files": window.tree.rows.filter { !$0.isFolder }.map(\.path).joined(separator: " ")
         case "selected": window.code.selectedText ?? ""

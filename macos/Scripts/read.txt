@@ -1,0 +1,98 @@
+# What was read leaves the list, with the folders that have nothing else.
+open $SHOP
+key return
+until stage review
+until path Sources/Billing/DiscountRule.swift
+wait
+expect files Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+expect rows 9
+# At once, though it is still open; what is read of it stays where it is.
+hold
+key r
+until read 1
+wait
+expect files Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+expect path Sources/Billing/DiscountRule.swift
+held code
+shot read-open
+key r
+until read 0
+wait
+expect rows 9
+# One after another: the list closes up, with no empty room over it.
+key return
+until path Sources/Billing/Invoice.swift
+wait
+expect list 0
+key return
+until path Sources/Billing/Tax.swift
+wait
+expect list 0
+key return
+until path Sources/Orders/Order.swift
+wait
+expect list 0
+# Billing had nothing else, Sources has.
+expect rows 5
+expect files Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+shot read-some
+# Steps go through what is in the list.
+key [
+wait
+expect path Sources/Orders/Order.swift
+# Shown again, all of them on the screen, and hidden.
+hold
+key shift+r
+wait
+expect shows true
+expect rows 9
+expect list 0
+held code
+shot read-shown
+key [
+until path Sources/Billing/Tax.swift
+key ]
+until path Sources/Orders/Order.swift
+key shift+r
+wait
+expect rows 5
+expect list 0
+# With the unchanged files: those that were read still aren't there.
+key a
+wait
+expect all true
+expect files Sources/Billing/Discount.swift Sources/Orders/Order.swift Sources/Orders/OrderList.swift Tests/OrderFlowTests.swift Package.swift
+shot read-all-files
+key a
+wait
+expect rows 5
+# The agent changes one that was read: it is there again.
+run echo "// more" >> Sources/Billing/Invoice.swift
+until read 2
+wait
+expect files Sources/Billing/Invoice.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+# All of them are read: the list says so.
+key return
+until read 3
+wait
+key return
+until read 4
+wait
+key return
+until read 5
+wait
+expect rows 0
+expect toast Everything is read
+shot read-all
+light light
+shot read-all-light
+# The program is closed and opened: they are still hidden.
+again
+wait
+expect stage review
+expect read 5
+expect rows 0
+key shift+r
+wait
+expect rows 9
+shot read-shown-light

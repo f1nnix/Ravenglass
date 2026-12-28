@@ -89,7 +89,10 @@ pub enum Event {
     ToggleBlocks,
     /// Unfold whatever hides this line.
     ShowLine(u32),
+    /// The files that didn't change: in the list or not.
     ShowAll(bool),
+    /// Those that were read.
+    ShowRead(bool),
     ToggleFolder(String),
 
     SetRead { path: String, read: bool },

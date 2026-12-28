@@ -191,6 +191,7 @@ pub struct Snapshot {
     /// `Core::rows` has changed when this has.
     pub rows_version: u64,
     pub all: bool,
+    pub show_read: bool,
     pub every: u32,
     pub changed: u32,
     pub read: u32,
@@ -351,6 +352,7 @@ impl Snapshot {
             loading: v.loading,
             rows_version,
             all: v.all,
+            show_read: v.show_read,
             every: v.every,
             changed: v.changed,
             read: v.read,

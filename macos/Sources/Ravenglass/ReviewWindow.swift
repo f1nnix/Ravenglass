@@ -122,6 +122,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         tree.makeMenu = { [weak self] in self?.menu(for: $0) }
         sidebar.head.onPress = { [weak self] in self?.send(.palettePoints) }
         sidebar.all.onPress = { [weak self] in self?.toggleAll(nil) }
+        sidebar.done.onPress = { [weak self] in self?.toggleDone(nil) }
         code.send = { [weak self] in self?.send($0) }
         code.onKey = { [weak self] in self?.handle($0) ?? false }
         code.makeMenu = { [weak self] in self?.codeMenu() }
@@ -157,7 +158,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         guard let core else { return }
         let s = core.snapshot(), was = state
         state = s
-        if s.rowsVersion != was?.rowsVersion ?? 0 { tree.show(TreeRow.read(core.rows())) }
+        if s.rowsVersion != was?.rowsVersion ?? 0 {
+            // Files that were read are mostly above the open one: held at its
+            // place, it would keep them off the screen when they are shown.
+            let closesUp = was.map { $0.root == s.root && ($0.read < s.read || $0.showRead != s.showRead || $0.all && !s.all) } ?? false
+            tree.show(TreeRow.read(core.rows()), closesUp: closesUp)
+        }
         sidebar.show(s)
         if s.root != was?.root, !s.root.isEmpty {
             representedURL = nil
@@ -406,7 +412,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             c(state?.open?.read == true ? "Mark as Not Read" : "Mark as Read", "R", ReviewWindow.toggleRead), c("Mark as Read and Go On", "↩", ReviewWindow.readAndNext),
             c("Show or Hide the Old Code", "O", ReviewWindow.toggleOld), c("Show or Hide All Old Code", "⇧O", ReviewWindow.toggleOldAll),
             c("Fold or Unfold the Block", "Z", ReviewWindow.toggleBlock), c("Fold or Unfold All Blocks", "⇧Z", ReviewWindow.toggleBlocks),
-            c(state?.fold == true ? "Show Whole Files" : "Show Only Changes", "F", ReviewWindow.toggleFold), c(state?.all == true ? "Show Only Changed Files" : "Show All Files", "A", ReviewWindow.toggleAll),
+            c(state?.fold == true ? "Show Whole Files" : "Show Only Changes", "F", ReviewWindow.toggleFold), c(state?.all == true ? "Hide Unchanged Files" : "Show Unchanged Files", "A", ReviewWindow.toggleAll),
+            c(state?.showRead == true ? "Hide Read Files" : "Show Read Files", "⇧R", ReviewWindow.toggleDone),
             c(Settings.isSidebarHidden ? "Show the List" : "Hide the List", "⌃⌘S", ReviewWindow.toggleSidebar), c("Find in This File…", "⌘F", ReviewWindow.find),
             Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
             c("Open a Merge Request…", "⇧⌘M", ReviewWindow.openRequest), c("GitLab Accounts…", "", ReviewWindow.showAccounts),
@@ -433,7 +440,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case 30: nextFile(nil)
         case 33: previousFile(nil)
         case 36, 76: readAndNext(nil)
-        case 15: toggleRead(nil)
+        case 15: shift ? toggleDone(nil) : toggleRead(nil)
         case 31: shift ? toggleOldAll(nil) : toggleOld(nil)
         case 3: toggleFold(nil)
         case 6: shift ? toggleBlocks(nil) : toggleBlock(nil)
@@ -475,6 +482,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     @objc func toggleBlocks(_ s: Any?) { send(.toggleBlocks) }
     @objc func toggleFold(_ s: Any?) { send(.setFold(fold: !(state?.fold ?? false))) }
     @objc func toggleAll(_ s: Any?) { send(.showAll(all: !(state?.all ?? false))) }
+    @objc func toggleDone(_ s: Any?) { send(.showRead(read: !(state?.showRead ?? false))) }
     @objc func toggleRead(_ s: Any?) { if let o = state?.open, o.status != nil { send(.setRead(path: o.path, read: !o.read)) } }
     @objc func readAndNext(_ s: Any?) { state?.stage == .proposal ? send(.begin) : send(.readAndNext) }
     @objc func goToFile(_ s: Any?) { send(.paletteFiles) }
@@ -496,7 +504,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let has = s?.stage == .review || s?.stage == .proposal
         switch item.action {
         case #selector(toggleFold): i?.title = tr(s?.fold == true ? "Show Whole Files" : "Show Only Changes"); return isText
-        case #selector(toggleAll): i?.title = tr(s?.all == true ? "Show Only Changed Files" : "Show All Files"); return has
+        case #selector(toggleAll): i?.title = tr(s?.all == true ? "Hide Unchanged Files" : "Show Unchanged Files"); return has
+        case #selector(toggleDone): i?.title = tr(s?.showRead == true ? "Hide Read Files" : "Show Read Files"); return has
         case #selector(toggleRead): i?.title = tr(s?.open?.read == true ? "Mark as Not Read" : "Mark as Read"); return isReading && s?.open?.status != nil
         case #selector(toggleSidebar): i?.title = tr(Settings.isSidebarHidden ? "Show the List" : "Hide the List"); return !isBare
         case #selector(toggleOld), #selector(toggleOldAll), #selector(toggleBlock), #selector(toggleBlocks), #selector(find), #selector(findNext), #selector(findPrevious): return isText
@@ -653,15 +662,21 @@ private final class Shield: NSView {
 private final class Sidebar: DragStrip {
     let head = Head()
     let tree = TreeView()
-    let all = IconButton("list.bullet.indent")
+    let all = IconButton("list.bullet.indent"), done = IconButton("checkmark.circle")
     private let read = Label("", .number, { $0.dim }, align: .right)
+    /// What `read` says, the longest first.
+    private var said = [""]
+    /// In place of the rows, when all of them are read.
+    private let nothing = Label("", .row, { $0.dim })
     /// Kept free for the window's buttons.
     var room: CGFloat = 46 { didSet { if room != oldValue { needsLayout = true } } }
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        for v in [head, tree, all, read] { addSubview(v) }
+        for v in [head, tree, all, done, read, nothing] { addSubview(v) }
+        nothing.stringValue = tr("Everything is read")
+        nothing.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -669,8 +684,13 @@ private final class Sidebar: DragStrip {
     func show(_ s: Snapshot) {
         head.show(s)
         all.isLit = s.all
-        all.name(tr(s.all ? "Show only changed files" : "Show all files"), "A")
-        read.stringValue = s.changed > 0 ? tr("%lld of %lld read", Int(s.read), Int(s.changed)) : ""
+        all.name(tr(s.all ? "Hide unchanged files" : "Show unchanged files"), "A")
+        done.isLit = s.showRead
+        done.name(tr(s.showRead ? "Hide read files" : "Show read files"), "⇧R")
+        nothing.isHidden = !(s.changed > 0 && s.read == s.changed && tree.rows.isEmpty)
+        // The number is what matters: in a narrow list it stands alone.
+        said = s.changed > 0 ? [tr("%lld of %lld read", Int(s.read), Int(s.changed)), tr("%lld of %lld", Int(s.read), Int(s.changed))] : [""]
+        needsLayout = true
     }
 
     override func layout() {
@@ -679,8 +699,15 @@ private final class Sidebar: DragStrip {
         head.frame = NSRect(x: 0, y: room, width: b.width, height: Island.Row.tall)
         let top = room + Island.Row.tall + 6
         tree.frame = NSRect(x: 0, y: top, width: b.width, height: max(0, end - foot - top))
+        nothing.frame = NSRect(x: 10, y: top + (Island.Row.height - Island.Row.firstHeight) / 2, width: b.width - 20, height: Island.Row.firstHeight)
         all.frame.origin = NSPoint(x: 0, y: end - foot + 6)
-        read.frame = NSRect(x: 34, y: end - foot + 11, width: b.width - 34 - Island.Row.count, height: 16)
+        done.frame.origin = NSPoint(x: Island.Button.step, y: end - foot + 6)
+        let x = 2 * Island.Button.step + 4
+        for s in said {
+            read.stringValue = s
+            if read.wide <= b.width - x - Island.Row.count { break }
+        }
+        read.frame = NSRect(x: x, y: end - foot + 11, width: b.width - x - Island.Row.count, height: 16)
     }
 
     /// The folder, its branch, and from what to what.

@@ -36,6 +36,7 @@ wait
 expect changed 6
 expect path Sources/Orders/Order.swift
 # The program is closed and opened: the same review, the same place.
+key shift+r
 key r
 until read 1
 key j

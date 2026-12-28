@@ -911,6 +911,36 @@
         }
       }
     },
+    "Hide Read Files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть прочитанные файлы"
+          }
+        }
+      }
+    },
+    "Hide Unchanged Files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть нетронутые файлы"
+          }
+        }
+      }
+    },
+    "Hide read files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть прочитанные файлы"
+          }
+        }
+      }
+    },
     "Hide the List": {
       "localizations": {
         "ru": {
@@ -927,6 +957,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Скрыть старый код"
+          }
+        }
+      }
+    },
+    "Hide unchanged files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть нетронутые файлы"
           }
         }
       }
@@ -1333,32 +1373,32 @@
         }
       }
     },
-    "Show All Files": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Показать все файлы"
-          }
-        }
-      }
-    },
-    "Show Only Changed Files": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Показать только изменённые"
-          }
-        }
-      }
-    },
     "Show Only Changes": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Показать только изменения"
+          }
+        }
+      }
+    },
+    "Show Read Files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать прочитанные файлы"
+          }
+        }
+      }
+    },
+    "Show Unchanged Files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать нетронутые файлы"
           }
         }
       }
@@ -1373,32 +1413,12 @@
         }
       }
     },
-    "Show all files": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Показать все файлы"
-          }
-        }
-      }
-    },
     "Show in Finder": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Показать в Finder"
-          }
-        }
-      }
-    },
-    "Show only changed files": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Показать только изменённые"
           }
         }
       }
@@ -1439,6 +1459,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Показать или скрыть список"
+          }
+        }
+      }
+    },
+    "Show read files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать прочитанные файлы"
           }
         }
       }
@@ -1539,6 +1569,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Предыдущее совпадение"
+          }
+        }
+      }
+    },
+    "Show unchanged files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать нетронутые файлы"
           }
         }
       }

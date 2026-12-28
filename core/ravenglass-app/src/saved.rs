@@ -38,13 +38,16 @@ pub struct Review {
     pub closed: BTreeMap<String, Closed>,
     #[serde(default)]
     pub all: bool,
+    /// Files that were read are in the list too.
+    #[serde(default)]
+    pub show_read: bool,
     #[serde(default)]
     pub fold: bool,
 }
 
 impl Review {
     pub fn new(branch: Option<String>, range: Range) -> Review {
-        Review { branch, range, read: BTreeMap::new(), again: Vec::new(), open: None, places: BTreeMap::new(), closed: BTreeMap::new(), all: false, fold: false }
+        Review { branch, range, read: BTreeMap::new(), again: Vec::new(), open: None, places: BTreeMap::new(), closed: BTreeMap::new(), all: false, show_read: false, fold: false }
     }
 }
 

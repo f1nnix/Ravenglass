@@ -75,7 +75,10 @@ final class TreeView: NSView, PageEvents, Styled {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ next: [TreeRow]) {
+    /// `closesUp`: the reader has made the list another, and it is to lie
+    /// as it would if it was scrolled there: no empty room over it, and from
+    /// its first row if all of it fits.
+    func show(_ next: [TreeRow], closesUp: Bool = false) {
         guard next != rows else { return }
         let old = rows, oldIndex = index, before = scroll.offset
         rows = next
@@ -86,9 +89,15 @@ final class TreeView: NSView, PageEvents, Styled {
             return p
         }
         let first = max(0, Int((before / row).rounded(.up)))
-        let pin = isThere(hold) ?? isThere(old.first { $0.isPicked }?.path) ?? isThere(next.first { $0.isPicked }?.path) ?? old.dropFirst(first).first { isThere($0.path) != nil }?.path
+        let wasPicked = old.first { $0.isPicked }?.path, nowPicked = next.first { $0.isPicked }?.path
+        // The one that was picked has left the list: what is above it stays,
+        // and the rest closes up.
+        let stays = isThere(wasPicked) ?? (wasPicked.map { index[$0] == nil } ?? false ? nil : isThere(nowPicked))
+        let pin = isThere(hold) ?? stays ?? old.dropFirst(first).first { isThere($0.path) != nil }?.path
         hold = nil
-        let after = pin.map { before + CGFloat(index[$0]! - oldIndex[$0]!) * row } ?? min(max(before, 0), max(0, CGFloat(next.count) * row + scroll.tail - scroll.view))
+        let most = max(0, CGFloat(next.count) * row + scroll.tail - scroll.view)
+        var after = pin.map { before + CGFloat(index[$0]! - oldIndex[$0]!) * row } ?? min(max(before, 0), most)
+        if closesUp { after = min(max(after, 0), most) }
         // The same rows in the same places: only what they say has changed.
         let soft = !old.isEmpty && !next.isEmpty
         var was = layers
@@ -124,7 +133,7 @@ final class TreeView: NSView, PageEvents, Styled {
             }
         }
         shade(before: before, after: after, soft: soft)
-        if let now = next.first(where: { $0.isPicked })?.path, now != old.first(where: { $0.isPicked })?.path { reveal(now) }
+        if let nowPicked, nowPicked != wasPicked { reveal(nowPicked) }
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 

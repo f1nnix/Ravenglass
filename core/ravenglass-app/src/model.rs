@@ -139,6 +139,7 @@ pub struct Model {
     pub reveal: Reveal,
     pub fold: bool,
     pub all: bool,
+    pub show_read: bool,
     pub read: BTreeMap<String, u64>,
     pub again: BTreeSet<String>,
     pub rows: Arc<Vec<TreeRow>>,
@@ -246,6 +247,11 @@ impl Model {
             }
             Event::ShowAll(all) => {
                 self.all = all;
+                self.stale = true;
+                self.touch(out);
+            }
+            Event::ShowRead(read) => {
+                self.show_read = read;
                 self.stale = true;
                 self.touch(out);
             }
@@ -502,7 +508,7 @@ impl Model {
                     self.again = r.again.into_iter().collect();
                     self.places = r.places;
                     self.closed = r.closed;
-                    (self.all, self.fold) = (r.all, r.fold);
+                    (self.all, self.show_read, self.fold) = (r.all, r.show_read, r.fold);
                     self.open = None;
                     if let Some(path) = r.open.filter(|_| self.phase == Phase::Review) {
                         self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), want: Want::Left, going: false });
@@ -757,22 +763,30 @@ impl Model {
         }
     }
 
-    /// The changed file after the open one, or before it.
+    /// It was read, and such files aren't in the list.
+    fn is_hidden(&self, path: &str) -> bool {
+        !self.show_read && self.read.contains_key(path)
+    }
+
+    /// The changed file after the open one, or before it, of those that are
+    /// in the list.
     fn neighbour(&self, forward: bool) -> Option<Arc<str>> {
         let listing = self.listing.as_ref()?;
-        let Some(open) = &self.open else { return listing.changes.first().map(|c| c.path.clone()) };
+        let mut seen = listing.changes.iter().filter(|c| !self.is_hidden(&c.path));
+        let Some(open) = &self.open else { return seen.next().map(|c| c.path.clone()) };
         let here = listing.tree.find(&open.path)?;
         // Nodes are numbered in the order they are shown.
         let at = |c: &&Change| listing.tree.find(&c.path);
-        let found = if forward { listing.changes.iter().find(|c| at(c) > Some(here)) } else { listing.changes.iter().rev().find(|c| at(c) < Some(here)) };
+        let found = if forward { seen.find(|c| at(c) > Some(here)) } else { seen.rev().find(|c| at(c) < Some(here)) };
         found.map(|c| c.path.clone())
     }
 
-    /// The changed file closest to a path that is gone.
+    /// The changed file closest to a path that is gone; one that is in the
+    /// list, if there is any.
     fn near(&self, path: &str) -> Option<Arc<str>> {
         let changes = &self.listing.as_ref()?.changes;
         let common = |c: &Change| c.path.bytes().zip(path.bytes()).take_while(|(a, b)| a == b).count();
-        changes.iter().rev().max_by_key(|c| common(c)).map(|c| c.path.clone())
+        changes.iter().rev().max_by_key(|c| (!self.is_hidden(&c.path), common(c))).map(|c| c.path.clone())
     }
 
     fn scrolled(&mut self, id: u64, seen: Seen, out: &mut Out) {
@@ -1000,6 +1014,7 @@ impl Model {
             places: self.places.iter().filter(|(p, _)| known(p)).map(|(p, at)| (p.clone(), *at)).collect(),
             closed: self.closed.iter().filter(|(p, _)| known(p)).map(|(p, c)| (p.clone(), c.clone())).collect(),
             all: self.all,
+            show_read: self.show_read,
             fold: self.fold,
         });
         let Ok(text) = serde_json::to_string(&self.saved) else { return };
@@ -1018,7 +1033,7 @@ impl Model {
         };
         let tree: &Tree = &listing.tree;
         let open = self.open.as_ref().map(|o| &*o.path);
-        let rows = tree.rows(self.all, open, &self.folders).into_iter().map(|r| {
+        let rows = tree.rows(self.all, open, &self.folders, |n| self.is_hidden(&n.path)).into_iter().map(|r| {
             let n = &tree.nodes[r.node as usize];
             let change = n.change.and_then(|c| listing.changes.get(c as usize));
             let facts = change.and_then(|c| self.files.get(&c.path)?.facts).unwrap_or_default();

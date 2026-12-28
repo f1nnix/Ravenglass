@@ -21,6 +21,7 @@ Open a repository and agree to what it proposes: everything since the branch lef
 - **Old code in place.** `O` opens what was there before, for one change.
 - **Blocks.** Thin lines show how deep the code is. `Z` folds the function you are in, `⇧Z` all of them; the count that is left says how many changes are inside.
 - **It keeps up.** While the agent writes, the list and the file change by themselves, and the line you read stays where it is. A file that changes after you have read it has to be read again.
+- **What you have read is out of the way.** It leaves the list, and so does a folder with nothing else in it: what you see is what is left. `⇧R` brings it back.
 - **It remembers.** Close it and open it again: the same review, the same place.
 - **From what to what.** `⌘R` asks one question: the whole branch, what isn't committed, the last commits, or any two points.
 - **Merge requests.** `⇧⌘M` lists those of your GitLab, your own server or gitlab.com: the ones that wait for your review first. The one you choose opens in a folder of its own, a worktree beside your repository, and is read like everything else. What you were doing stays as it was.
@@ -42,10 +43,11 @@ Open a repository and agree to what it proposes: everything since the branch lef
 | `]`, `[` | The next file, the previous one |
 | `↩` | Read; on to the next one that isn't |
 | `R` | Read, or not |
+| `⇧R` | Show or hide the files that were read |
 | `O`, `⇧O` | The old code of this change, of all |
 | `Z`, `⇧Z` | Fold the block, or all of them; again to unfold |
 | `F` | Only the changes, or whole files |
-| `A` | All files, or only the changed ones |
+| `A` | Show or hide the files that didn't change |
 | `⌘R` | From what to what |
 | `⇧⌘M` | Open a merge request |
 | `⌘P` | A file or a command |

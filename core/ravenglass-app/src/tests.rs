@@ -284,6 +284,7 @@ fn a_step_goes_on_from_what_is_seen() {
 #[test]
 fn a_read_file_that_changes_has_to_be_read_again() {
     let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
+    s.send(Event::ShowRead(true));
     s.send(Event::ReadAndNext);
     assert_eq!((s.rows(), s.at().0), (vec!["a.rs +".into(), "b.rs".to_string()], "b.rs".into()));
     s.write("b.rs", Some("3\n"));
@@ -298,6 +299,46 @@ fn a_read_file_that_changes_has_to_be_read_again() {
     s.send(Event::ReadAndNext);
     assert_eq!(s.view().toast.map(|t| t.1), Some(Toast::AllRead));
     assert_eq!(s.view().read, 2);
+}
+
+#[test]
+fn what_was_read_leaves_the_list() {
+    let (main, disk) = ([("a/x.rs", "1\n"), ("b.rs", "1\n"), ("c.rs", "1\n")], [("a/x.rs", "2\n"), ("b.rs", "2\n"), ("c.rs", "2\n")]);
+    let mut s = Shell::reading(&main, &disk);
+    assert_eq!((s.rows(), s.at().0), (vec!["a".to_string(), "a/x.rs".into(), "b.rs".into(), "c.rs".into()], "a/x.rs".into()));
+    // At once, with its folder, though it is still open; and back.
+    s.send(Event::SetRead { path: "a/x.rs".into(), read: true });
+    assert_eq!((s.rows(), s.at().0, s.view().read, s.view().changed), (vec!["b.rs".to_string(), "c.rs".into()], "a/x.rs".into(), 1, 3));
+    s.send(Event::SetRead { path: "a/x.rs".into(), read: false });
+    assert_eq!(s.rows(), ["a", "a/x.rs", "b.rs", "c.rs"]);
+    s.send(Event::ReadAndNext);
+    assert_eq!((s.rows(), s.at().0), (vec!["b.rs".to_string(), "c.rs".into()], "b.rs".into()));
+    // Steps go through what is in the list; the way back is as it was.
+    s.send(Event::StepFile { forward: false });
+    assert_eq!(s.at().0, "b.rs");
+    s.send(Event::ShowRead(true));
+    assert_eq!(s.rows(), ["a", "a/x.rs +", "b.rs", "c.rs"]);
+    s.send(Event::StepFile { forward: false });
+    assert_eq!(s.at().0, "a/x.rs");
+    s.send(Event::StepFile { forward: true });
+    s.send(Event::ShowRead(false));
+    s.send(Event::Back);
+    assert_eq!((s.at().0, s.rows()), ("a/x.rs".into(), vec!["b.rs".to_string(), "c.rs".into()]));
+    // The agent changed it: it is there again.
+    s.write("a/x.rs", Some("3\n"));
+    assert_eq!(s.rows(), ["a", "a/x.rs ?", "b.rs", "c.rs"]);
+    for _ in 0..3 {
+        s.send(Event::ReadAndNext);
+    }
+    assert_eq!((s.rows().len(), s.view().read, s.view().toast.map(|t| t.1)), (0, 3, Some(Toast::AllRead)));
+    // What is shown is kept with the review.
+    s.send(Event::ShowRead(true));
+    s.send(Event::Quitting);
+    let kept = s.kept.clone();
+    let mut s = Shell::new(&main, &disk);
+    s.kept = kept;
+    s.send(Event::Open { path: "/r".into(), range: None });
+    assert!(s.view().show_read);
 }
 
 #[test]
@@ -355,6 +396,7 @@ fn a_file_is_opened_where_it_was_left() {
 fn the_same_review_goes_on_the_next_time() {
     let (main, disk) = ([("a.rs", "1\n"), ("b.rs", "1\n"), ("c.rs", "1\n")], [("a.rs", "2\n"), ("b.rs", "2\n"), ("c.rs", "2\n")]);
     let mut s = Shell::reading(&main, &disk);
+    s.send(Event::ShowRead(true));
     s.send(Event::ReadAndNext);
     s.send(Event::ReadAndNext);
     s.send(Event::SetFold(true));
@@ -378,6 +420,7 @@ fn the_same_review_goes_on_the_next_time() {
 #[test]
 fn the_review_is_of_the_branch_that_is_checked_out() {
     let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
+    s.send(Event::ShowRead(true));
     s.send(Event::ReadAndNext);
     let disk = s.disk.clone();
     // On main there is nothing since main: what isn't committed is proposed.
@@ -394,6 +437,7 @@ fn the_review_is_of_the_branch_that_is_checked_out() {
 #[test]
 fn a_renamed_branch_keeps_its_review() {
     let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
+    s.send(Event::ShowRead(true));
     s.send(Event::ReadAndNext);
     let before = s.view().reveal.serial;
     s.switch("better-name", true);
@@ -405,6 +449,7 @@ fn a_renamed_branch_keeps_its_review() {
 fn each_range_has_its_own_marks() {
     let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
     s.head = files(&[("a.rs", "1\n"), ("b.rs", "2\n")]);
+    s.send(Event::ShowRead(true));
     s.send(Event::ReadAndNext);
     s.send(Event::Palette(PaletteInput::Points));
     let rows = s.view().palette.unwrap().rows;

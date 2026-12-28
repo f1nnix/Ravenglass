@@ -127,26 +127,47 @@ impl Tree {
         std::iter::successors(self.nodes[node as usize].parent, |n| self.nodes[*n as usize].parent)
     }
 
-    /// The rows seen: all files, or the changed ones and the file `open`,
-    /// which never goes away under the reader. Folders with changes are
-    /// open and the others closed, unless `folders` says otherwise.
-    pub fn rows(&self, all: bool, open: Option<&str>, folders: &BTreeMap<String, bool>) -> Vec<Row> {
+    /// The rows seen: the changed files but those that `hides` names, and
+    /// the others if `all`; one of them that is `open` never goes away under
+    /// the reader. A folder is there for what is seen in it. Folders with
+    /// changes are open and the others closed, unless `folders` says otherwise.
+    pub fn rows(&self, all: bool, open: Option<&str>, folders: &BTreeMap<String, bool>, hides: impl Fn(&Node) -> bool) -> Vec<Row> {
         let open = open.and_then(|p| self.find(p));
         let keep: Vec<u32> = open.map(|n| self.folders_of(n).chain([n]).collect()).unwrap_or_default();
-        let mut out = Vec::new();
-        let mut stack: Vec<u32> = self.top.iter().rev().copied().collect();
-        while let Some(id) = stack.pop() {
+        let shows = |id: u32| {
             let node = &self.nodes[id as usize];
-            if !(all || node.changed || keep.contains(&id)) {
-                continue;
-            }
-            let shown = node.children.is_some() && folders.get(&*node.path).copied().unwrap_or(node.changed || keep.contains(&id));
-            out.push(Row { node: id, open: shown });
-            if let (true, Some(children)) = (shown, &node.children) {
-                stack.extend(children.iter().rev());
+            if node.change.is_some() { !hides(node) } else { all || node.changed || keep.contains(&id) }
+        };
+        let is_open = |id: u32| {
+            let node = &self.nodes[id as usize];
+            folders.get(&*node.path).copied().unwrap_or(node.changed || keep.contains(&id))
+        };
+        let mut out = Vec::new();
+        self.list(&self.top, &shows, &is_open, &mut out);
+        out
+    }
+
+    fn list(&self, ids: &[u32], shows: &dyn Fn(u32) -> bool, is_open: &dyn Fn(u32) -> bool, out: &mut Vec<Row>) {
+        for &id in ids.iter().filter(|id| shows(**id)) {
+            match &self.nodes[id as usize].children {
+                None => out.push(Row { node: id, open: false }),
+                Some(inner) if is_open(id) => {
+                    let at = out.len();
+                    out.push(Row { node: id, open: true });
+                    self.list(inner, shows, is_open, out);
+                    // Nothing is seen in it: it isn't either.
+                    if out.len() == at + 1 {
+                        out.pop();
+                    }
+                }
+                Some(inner) if self.has_any(inner, shows) => out.push(Row { node: id, open: false }),
+                Some(_) => {}
             }
         }
-        out
+    }
+
+    fn has_any(&self, ids: &[u32], shows: &dyn Fn(u32) -> bool) -> bool {
+        ids.iter().any(|id| shows(*id) && self.nodes[*id as usize].children.as_ref().is_none_or(|inner| self.has_any(inner, shows)))
     }
 }
 
@@ -211,9 +232,9 @@ mod tests {
         let all = ["README.md", "core/src/a.rs", "core/src/b10.rs", "core/src/b9.rs", "docs/one/two/x.md", "core/Cargo.toml"];
         let (t, sorted) = Tree::build(&all, vec![change("README.md"), change("core/src/b10.rs"), change("core/src/b9.rs")]);
         assert_eq!(sorted.iter().map(|c| &*c.path).collect::<Vec<_>>(), ["core/src/b9.rs", "core/src/b10.rs", "README.md"]);
-        let few = t.rows(false, None, &BTreeMap::new());
+        let few = t.rows(false, None, &BTreeMap::new(), |_| false);
         assert_eq!(shown(&t, &few), ["core/", " src/", "  b9.rs", "  b10.rs", "README.md"]);
-        let every = t.rows(true, None, &BTreeMap::new());
+        let every = t.rows(true, None, &BTreeMap::new(), |_| false);
         assert_eq!(shown(&t, &every), ["core/", " src/", "  a.rs", "  b9.rs", "  b10.rs", " Cargo.toml", "docs/one/two/", "README.md"]);
         assert_eq!(t.files, 6);
     }
@@ -221,12 +242,27 @@ mod tests {
     #[test]
     fn the_open_file_is_shown_though_it_did_not_change() {
         let (t, _) = Tree::build(&["a/b.rs", "a/c.rs", "z.rs"], vec![change("z.rs")]);
-        assert_eq!(shown(&t, &t.rows(false, Some("a/c.rs"), &BTreeMap::new())), ["a/", " c.rs", "z.rs"]);
+        assert_eq!(shown(&t, &t.rows(false, Some("a/c.rs"), &BTreeMap::new(), |_| false)), ["a/", " c.rs", "z.rs"]);
     }
 
     #[test]
     fn a_folder_closes_and_opens() {
         let (t, _) = Tree::build(&["a/b.rs"], vec![change("a/b.rs")]);
-        assert_eq!(shown(&t, &t.rows(false, None, &BTreeMap::from([("a".into(), false)]))), ["a/"]);
+        assert_eq!(shown(&t, &t.rows(false, None, &BTreeMap::from([("a".into(), false)]), |_| false)), ["a/"]);
+    }
+
+    #[test]
+    fn a_hidden_file_takes_the_folders_with_it_that_have_nothing_else() {
+        let all = ["a/b/c/one.rs", "a/b/c/still.rs", "a/b/d/two.rs", "a/three.rs", "z.rs"];
+        let (t, _) = Tree::build(&all, ["a/b/c/one.rs", "a/b/d/two.rs", "a/three.rs", "z.rs"].map(change).into());
+        let but = |all, open, folders: &[(&str, bool)], hidden: &[&str]| shown(&t, &t.rows(all, open, &folders.iter().map(|(p, o)| (p.to_string(), *o)).collect(), |n| hidden.contains(&&*n.path)));
+        assert_eq!(but(false, None, &[], &["a/b/c/one.rs"]), ["a/", " b/", "  d/", "   two.rs", " three.rs", "z.rs"]);
+        assert_eq!(but(false, None, &[], &["a/b/c/one.rs", "a/b/d/two.rs"]), ["a/", " three.rs", "z.rs"]);
+        // Closed folders too, and the file that is open.
+        assert_eq!(but(false, Some("a/b/d/two.rs"), &[("a/b", false)], &["a/b/c/one.rs", "a/b/d/two.rs"]), ["a/", " three.rs", "z.rs"]);
+        assert_eq!(but(false, None, &[("a", false)], &["a/b/c/one.rs", "a/b/d/two.rs", "a/three.rs"]), ["z.rs"]);
+        // With all files a folder stays for those that didn't change.
+        assert_eq!(but(true, None, &[], &["a/b/c/one.rs", "a/b/d/two.rs", "a/three.rs", "z.rs"]), ["a/", " b/", "  c/", "   still.rs"]);
+        assert_eq!(but(false, None, &[], &["a/b/c/one.rs", "a/b/d/two.rs", "a/three.rs", "z.rs"]), [""; 0]);
     }
 }

@@ -26,6 +26,7 @@ pub struct ViewModel {
 
     pub rows: Arc<Vec<TreeRow>>,
     pub all: bool,
+    pub show_read: bool,
     /// Every file of the folder.
     pub every: u32,
     pub changed: u32,
@@ -121,6 +122,7 @@ pub fn view(m: &Model) -> ViewModel {
         loading: m.is_loading(),
         rows: m.rows.clone(),
         all: m.all,
+        show_read: m.show_read,
         every: listing.map_or(0, |l| l.tree.files),
         changed: listing.map_or(0, |l| l.changes.len() as u32),
         read: listing.map_or(0, |l| l.changes.iter().filter(|c| m.read.contains_key(&*c.path)).count() as u32),

@@ -56,9 +56,14 @@ press Mark as read
 expect read 1
 press Mark as not read
 expect read 0
-press Show all files
+press Show unchanged files
 expect all true
-press Show only changed files
+press Hide unchanged files
+expect all false
+press Show read files
+expect shows true
+press Hide read files
+expect shows false
 expect all false
 press Show or hide the list
 buttons

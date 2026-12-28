@@ -15,9 +15,13 @@ wait
 expect fold true
 do toggleFold: Show Whole Files
 wait
-do toggleAll: Show All Files
+do toggleAll: Show Unchanged Files
 wait
-do toggleAll: Show Only Changed Files
+do toggleAll: Hide Unchanged Files
+wait
+do toggleDone: Show Read Files
+wait
+do toggleDone: Hide Read Files
 wait
 do toggleRead: Mark as Read
 until read 1

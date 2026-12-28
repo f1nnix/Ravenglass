@@ -857,7 +857,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "ravenglass-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crux_core",
  "ravenglass-text",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "ravenglass-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "env_logger",
  "log",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "ravenglass-runtime"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crux_core",
  "libc",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "ravenglass-text"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "imara-diff",
  "memchr",

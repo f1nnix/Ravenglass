@@ -158,12 +158,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         guard let core else { return }
         let s = core.snapshot(), was = state
         state = s
-        if s.rowsVersion != was?.rowsVersion ?? 0 {
-            // Files that were read are mostly above the open one: held at its
-            // place, it would keep them off the screen when they are shown.
-            let closesUp = was.map { $0.root == s.root && ($0.read < s.read || $0.showRead != s.showRead || $0.all && !s.all) } ?? false
-            tree.show(TreeRow.read(core.rows()), closesUp: closesUp)
-        }
+        if s.rowsVersion != was?.rowsVersion ?? 0 { tree.show(TreeRow.read(core.rows())) }
         sidebar.show(s)
         if s.root != was?.root, !s.root.isEmpty {
             representedURL = nil

@@ -11,15 +11,17 @@ until doc new
 wait
 expect path Sources/Billing/Invoice.swift
 expect current 0
-# All files: the one being read stays where it is, though many come above it.
+# All files: they fit, so the list begins at its first folder (list.txt has
+# one that doesn't); the code stays.
 hold
 key a
 wait
 expect all true
-held tree
+expect list 0
 held code
 key a
 wait
+expect list 0
 held tree
 held code
 # The old code opens in its place, what is above stays.
@@ -61,9 +63,10 @@ hold
 key a
 wait
 held code
-held tree
 key a
 wait
+held code
+held tree
 # The list hidden and shown.
 hold
 do toggleSidebar:

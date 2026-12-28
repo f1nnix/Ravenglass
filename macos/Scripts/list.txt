@@ -1,0 +1,85 @@
+# The list of files never hides its first folders when there is room for them,
+# and never hangs under an empty top.
+open $SHOP
+key return
+until path Sources/Billing/DiscountRule.swift
+run mkdir -p Sources/Web/Cart/Menu && echo a > Sources/Web/Cart/Menu/One.swift && echo b > Sources/Web/Cart/Menu/Two.swift
+until changed 7
+wait
+expect rows 12
+expect list 0
+# Read, and not read after all: its folders are over it again.
+key ] ] ]
+until path Sources/Orders/Order.swift
+wait
+key r
+until read 1
+wait
+key r
+until read 0
+wait
+expect rows 12
+expect list 0
+# All that is over the open one is read, and then the agent changes it.
+key [ [ [
+until path Sources/Billing/DiscountRule.swift
+wait
+key return
+until read 1
+wait
+key return
+until read 2
+wait
+key return
+until read 3
+wait
+key return
+until read 4
+wait
+expect path Sources/Web/Cart/Menu/One.swift
+expect files Sources/Web/Cart/Menu/One.swift Sources/Web/Cart/Menu/Two.swift Tests/OrderFlowTests.swift
+expect rows 6
+expect list 0
+shot list-nested
+run echo "// more" >> Sources/Billing/Invoice.swift; echo "// more" >> Sources/Orders/Order.swift
+until read 2
+wait
+expect rows 10
+expect list 0
+shot list-agent
+# A low window: what is read stays at its place while more comes over it.
+size 1180 300
+wait
+key ]
+until path Sources/Web/Cart/Menu/Two.swift
+wait
+hold
+run echo "// more" >> Sources/Billing/DiscountRule.swift
+until read 1
+wait
+expect rows 11
+held tree
+hold
+key a
+wait
+held tree
+key a
+wait
+held tree
+shot list-low
+# The window grows: there is room for all of it.
+size 1180 780
+wait
+expect list 0
+shot list-grown
+# Only what isn't committed: less is over the open one, and no empty room.
+do chooseRange:
+wait
+key down
+wait
+key return
+wait
+key return
+wait
+expect from head
+expect list 0

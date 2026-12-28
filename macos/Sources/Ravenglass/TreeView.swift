@@ -75,10 +75,10 @@ final class TreeView: NSView, PageEvents, Styled {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// `closesUp`: the reader has made the list another, and it is to lie
-    /// as it would if it was scrolled there: no empty room over it, and from
-    /// its first row if all of it fits.
-    func show(_ next: [TreeRow], closesUp: Bool = false) {
+    /// The row the reader looks at stays where it is, but only as far as the
+    /// list could be scrolled there by hand: no empty room over it, and no
+    /// folder kept off the screen when there is room for all of them.
+    func show(_ next: [TreeRow]) {
         guard next != rows else { return }
         let old = rows, oldIndex = index, before = scroll.offset
         rows = next
@@ -96,8 +96,7 @@ final class TreeView: NSView, PageEvents, Styled {
         let pin = isThere(hold) ?? stays ?? old.dropFirst(first).first { isThere($0.path) != nil }?.path
         hold = nil
         let most = max(0, CGFloat(next.count) * row + scroll.tail - scroll.view)
-        var after = pin.map { before + CGFloat(index[$0]! - oldIndex[$0]!) * row } ?? min(max(before, 0), most)
-        if closesUp { after = min(max(after, 0), most) }
+        let after = min(max(pin.map { before + CGFloat(index[$0]! - oldIndex[$0]!) * row } ?? before, 0), most)
         // The same rows in the same places: only what they say has changed.
         let soft = !old.isEmpty && !next.isEmpty
         var was = layers
@@ -291,7 +290,8 @@ final class TreeView: NSView, PageEvents, Styled {
         super.layout()
         let y = scroll.offset, isNew = scroll.frame.width != bounds.width
         scroll.frame = bounds
-        scroll.place(height: CGFloat(rows.count) * row, offset: min(max(y, -scroll.above), max(0, y)))
+        // A window that has grown has room for what was over the top.
+        scroll.place(height: CGFloat(rows.count) * row, offset: min(max(y, 0), max(0, CGFloat(rows.count) * row + scroll.tail - scroll.view)))
         if isNew { layers.values.forEach(retire); layers = [:] }
         tile()
         shade(before: 0, after: 0, soft: false)

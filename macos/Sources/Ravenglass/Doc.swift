@@ -33,22 +33,75 @@ struct Marks {
     }
 }
 
+/// What can be folded: `ravenglass_ffi::packed::blocks`.
+struct Blocks {
+    struct Block {
+        let head, end, indent: Int
+        /// The one it is in, -1: none.
+        let outer: Int
+    }
+
+    private let all: [Block]
+
+    init(_ data: Data) {
+        let n = data.numbers
+        var out: [Block] = [], open: [Int] = []
+        out.reserveCapacity(n.count / 3)
+        for i in stride(from: 0, to: n.count, by: 3) {
+            let head = Int(n[i])
+            while let last = open.last, out[last].end <= head { open.removeLast() }
+            out.append(Block(head: head, end: Int(n[i + 1]), indent: Int(n[i + 2]), outer: open.last ?? -1))
+            open.append(out.count - 1)
+        }
+        all = out
+    }
+
+    /// The last block that begins at a line or before it.
+    private func last(_ line: Int) -> Int {
+        var (a, b) = (0, all.count)
+        while a < b {
+            let m = (a + b) / 2
+            if all[m].head <= line { a = m + 1 } else { b = m }
+        }
+        return a - 1
+    }
+
+    func beginning(_ line: Int) -> Block? {
+        let i = last(line)
+        return i >= 0 && all[i].head == line ? all[i] : nil
+    }
+
+    /// The blocks a line is in, not those it begins, from the smallest.
+    func each(around line: Int, _ body: (Block) -> Void) {
+        var i = last(line - 1)
+        while i >= 0 {
+            if all[i].end > line { body(all[i]) }
+            i = all[i].outer
+        }
+    }
+}
+
 /// One of the two texts.
 final class Side {
     private let bytes: Data
     private let lines: [UInt32]
     let colours, words: Marks
+    let blocks: Blocks
 
     init(_ d: Document, old: Bool) {
         bytes = d.text(old: old)
         lines = d.lines(old: old).numbers
         colours = Marks(d.colours(old: old))
         words = Marks(d.words(old: old))
+        blocks = Blocks(d.blocks(old: old))
     }
 
     var count: Int { lines.count / 3 }
     /// Width in cells.
     func cells(_ line: Int) -> Int { Int(lines[line * 3 + 2]) }
+
+    /// Cells before a line's text; an empty one has room for any.
+    func lead(_ shape: Shape) -> Int { shape.units.firstIndex { $0 != 32 && $0 != 9 }.map(shape.cell) ?? .max }
 
     func string(_ line: Int) -> String {
         guard line >= 0, line < count else { return "" }

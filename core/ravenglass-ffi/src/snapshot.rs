@@ -82,6 +82,8 @@ pub struct OpenItem {
     pub old: Vec<u32>,
     /// Folded places that were opened, by the change after them.
     pub gaps: Vec<u32>,
+    /// First lines of the blocks that are folded.
+    pub closed: Vec<u32>,
     pub added: u32,
     pub removed: u32,
     pub read: bool,
@@ -96,9 +98,48 @@ pub enum RevealTarget {
     Place { line: u32, shift: f32 },
 }
 
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteKind {
+    Files,
+    Points,
+    Requests,
+}
+
+/// Why a merge request is in the list.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestWhy {
+    Review,
+    Here,
+    Mine,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct RequestItem {
+    pub address: String,
+    pub project: String,
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    /// Its page.
+    pub link: String,
+    pub is_draft: bool,
+}
+
+/// Why a merge request, or the list of them, isn't here.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum HubTrouble {
+    NoAccount,
+    Denied { address: String },
+    Unreachable { address: String, message: String },
+    NoRequest,
+    NoCopy { project: String },
+    Another { folder: String, project: String },
+    Failed { message: String },
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct PaletteState {
-    pub files: bool,
+    pub kind: PaletteKind,
     /// The first point, once it is chosen.
     pub from: Option<PaletteItem>,
     pub query: String,
@@ -108,19 +149,24 @@ pub struct PaletteState {
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct PaletteItem {
-    /// `None`: a file, `name` is its path.
+    /// `None`: a file, `name` is its path; or a merge request.
     pub kind: Option<PointKind>,
     pub name: String,
     pub detail: String,
     pub time: i64,
     pub count: u32,
     pub changed: bool,
+    pub request: Option<RequestItem>,
+    pub why: Option<RequestWhy>,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
     End { unread: u32 },
     AllRead,
+    Latest,
+    Moved,
+    Kept,
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -152,6 +198,16 @@ pub struct Snapshot {
     pub reveal: RevealTarget,
     pub fold: bool,
     pub palette: Option<PaletteState>,
+    /// The merge request the folder was made for.
+    pub request: Option<RequestItem>,
+    /// The one that is being brought here.
+    pub getting: Option<RequestItem>,
+    pub hub_trouble: Option<HubTrouble>,
+    /// GitLab hasn't answered everything yet.
+    pub asking: bool,
+    /// Open the folder `placed` when this changes.
+    pub placed_serial: u64,
+    pub placed: String,
     pub toast_serial: u64,
     pub toast: Option<ToastKind>,
 }
@@ -178,6 +234,26 @@ impl From<&Point> for PointItem {
     }
 }
 
+impl From<&app::Request> for RequestItem {
+    fn from(r: &app::Request) -> RequestItem {
+        RequestItem { address: r.address.clone(), project: r.project.clone(), number: r.number, title: r.title.clone(), author: r.author.clone(), link: r.link(), is_draft: r.is_draft }
+    }
+}
+
+impl From<&app::HubTrouble> for HubTrouble {
+    fn from(t: &app::HubTrouble) -> HubTrouble {
+        match t.clone() {
+            app::HubTrouble::NoAccount => HubTrouble::NoAccount,
+            app::HubTrouble::Denied { address } => HubTrouble::Denied { address },
+            app::HubTrouble::Unreachable { address, why } => HubTrouble::Unreachable { address, message: why },
+            app::HubTrouble::NoRequest => HubTrouble::NoRequest,
+            app::HubTrouble::NoCopy(r) => HubTrouble::NoCopy { project: r.project.clone() },
+            app::HubTrouble::Another { folder, request } => HubTrouble::Another { folder, project: request.project.clone() },
+            app::HubTrouble::Failed(message) => HubTrouble::Failed { message },
+        }
+    }
+}
+
 impl From<&app::PointRow> for PaletteItem {
     fn from(r: &app::PointRow) -> PaletteItem {
         let kind = match r.kind {
@@ -191,7 +267,7 @@ impl From<&app::PointRow> for PaletteItem {
             app::PointKind::Tag => PointKind::Tag,
             app::PointKind::Rev => PointKind::Rev,
         };
-        PaletteItem { kind: Some(kind), name: r.name.clone(), detail: r.detail.clone(), time: r.time, count: r.count, changed: false }
+        PaletteItem { kind: Some(kind), name: r.name.clone(), detail: r.detail.clone(), time: r.time, count: r.count, changed: false, request: None, why: None }
     }
 }
 
@@ -199,7 +275,21 @@ impl From<&app::PaletteRow> for PaletteItem {
     fn from(r: &app::PaletteRow) -> PaletteItem {
         match r {
             app::PaletteRow::Point(p) => p.into(),
-            app::PaletteRow::File { path, changed } => PaletteItem { kind: None, name: path.to_string(), detail: String::new(), time: 0, count: 0, changed: *changed },
+            app::PaletteRow::File { path, changed } => PaletteItem { kind: None, name: path.to_string(), detail: String::new(), time: 0, count: 0, changed: *changed, request: None, why: None },
+            app::PaletteRow::Request(r) => PaletteItem {
+                kind: None,
+                name: r.request.title.clone(),
+                detail: String::new(),
+                time: r.request.time,
+                count: 0,
+                changed: false,
+                request: Some((&*r.request).into()),
+                why: Some(match r.why {
+                    app::Why::Review => RequestWhy::Review,
+                    app::Why::Here => RequestWhy::Here,
+                    app::Why::Mine => RequestWhy::Mine,
+                }),
+            },
         }
     }
 }
@@ -265,6 +355,7 @@ impl Snapshot {
                 changes: document.as_ref().map_or(0, |d| d.0.hunks.len() as u32),
                 old: o.old.iter().copied().collect(),
                 gaps: o.gaps.iter().copied().collect(),
+                closed: o.closed.iter().copied().collect(),
                 added: document.as_ref().map_or(0, |d| d.0.facts.added),
                 removed: document.as_ref().map_or(0, |d| d.0.facts.removed),
                 document,
@@ -279,11 +370,20 @@ impl Snapshot {
                 app::Target::Place { line, shift } => RevealTarget::Place { line, shift },
             },
             fold: v.fold,
-            palette: v.palette.as_ref().map(|p| PaletteState { files: p.files, from: p.from.as_ref().map(Into::into), query: p.query.clone(), version: palette_version }),
+            palette: v.palette.as_ref().map(|p| PaletteState { kind: match p.kind { app::PaletteKind::Files => PaletteKind::Files, app::PaletteKind::Points => PaletteKind::Points, app::PaletteKind::Requests => PaletteKind::Requests }, from: p.from.as_ref().map(Into::into), query: p.query.clone(), version: palette_version }),
+            request: v.request.as_ref().map(Into::into),
+            getting: v.getting.as_deref().map(Into::into),
+            hub_trouble: v.trouble.as_ref().map(Into::into),
+            asking: v.asking,
+            placed_serial: v.placed.as_ref().map_or(0, |p| p.0),
+            placed: v.placed.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
             toast_serial: v.toast.map_or(0, |t| t.0),
             toast: v.toast.map(|t| match t.1 {
                 app::Toast::End { unread } => ToastKind::End { unread },
                 app::Toast::AllRead => ToastKind::AllRead,
+                app::Toast::Latest => ToastKind::Latest,
+                app::Toast::Moved => ToastKind::Moved,
+                app::Toast::Kept => ToastKind::Kept,
             }),
         }
     }

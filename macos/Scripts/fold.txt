@@ -1,0 +1,86 @@
+# Blocks are folded, and what is read stays where it is.
+open $SHOP
+key return
+wait
+expect path Sources/Billing/DiscountRule.swift
+key z
+wait
+expect closed 3
+shot fold-new
+key z
+wait
+expect closed
+key ]
+until path Sources/Billing/Invoice.swift
+wait
+key j j
+wait
+expect current 2
+shot blocks
+hold
+key z
+wait
+until closed 28
+held line 27
+held line 28
+shot fold-one
+key z
+wait
+expect closed
+held code
+# Only the names are left; a step opens what it goes to.
+key shift+z
+wait
+shot fold-all
+key j
+wait
+expect current 3
+shot fold-step
+key shift+z
+wait
+expect closed
+key shift+z
+wait
+light dark
+shot fold-dark
+theme pine
+shot fold-pine-dark
+light light
+shot fold-pine-light
+theme facets
+shot fold-light
+# What is looked for is found in a folded block, and the block opens.
+do find:
+wait
+type tooMany(input.count) }
+key return
+wait
+until closed 28,38,48,58,68,78,88
+shot fold-find
+key esc
+wait
+# With only changes shown, a folded block doesn't bring back what is far.
+key f
+wait
+expect fold true
+shot fold-only-changes
+key shift+z
+wait
+expect closed
+shot only-changes
+key f
+wait
+# The agent writes above and in a folded block: it stays folded.
+key shift+z
+wait
+key k k k
+wait
+expect current 0
+expect closed 28,38,48,58,68,78,88
+hold
+run python3 -c "s=open('Sources/Billing/Invoice.swift').read(); open('Sources/Billing/Invoice.swift','w').write('// one\n// two\n'+s.replace('% 9', '% 90'))"
+until doc new
+wait
+expect closed 30,40,50,60,70,80,90
+expect current 1
+shot fold-agent

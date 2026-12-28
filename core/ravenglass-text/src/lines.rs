@@ -96,7 +96,7 @@ impl Text {
     }
 }
 
-fn columns(line: &str) -> u32 {
+pub(crate) fn columns(line: &str) -> u32 {
     if line.is_ascii() && memchr2(b'\t', b'\0', line.as_bytes()).is_none() {
         return line.len() as u32;
     }

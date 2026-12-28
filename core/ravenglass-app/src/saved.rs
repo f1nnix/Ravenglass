@@ -1,10 +1,11 @@
 //! What is kept until the next time: for each folder, its last reviews.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ops::Range;
+use crate::requests::Request;
 
 /// Reviews kept for a folder.
 const MOST: usize = 24;
@@ -14,6 +15,9 @@ pub struct Saved {
     pub root: String,
     /// The last one first.
     pub reviews: Vec<Review>,
+    /// The merge request the folder was made for.
+    #[serde(default)]
+    pub request: Option<Request>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,9 +35,17 @@ pub struct Review {
     #[serde(default)]
     pub places: BTreeMap<String, Place>,
     #[serde(default)]
+    pub closed: BTreeMap<String, Closed>,
+    #[serde(default)]
     pub all: bool,
     #[serde(default)]
     pub fold: bool,
+}
+
+impl Review {
+    pub fn new(branch: Option<String>, range: Range) -> Review {
+        Review { branch, range, read: BTreeMap::new(), again: Vec::new(), open: None, places: BTreeMap::new(), closed: BTreeMap::new(), all: false, fold: false }
+    }
 }
 
 /// Where in a file the reader was.
@@ -45,10 +57,18 @@ pub struct Place {
     pub change: Option<u32>,
 }
 
+/// The blocks that are folded in a file, by their first lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    /// Of the content the lines are counted in (`content_hash`).
+    pub hash: u64,
+    pub lines: BTreeSet<u32>,
+}
+
 impl Saved {
     pub fn parse(root: &str, text: Option<&str>) -> Saved {
         let kept = text.and_then(|t| serde_json::from_str::<Saved>(t).ok()).filter(|s| s.root == root);
-        kept.unwrap_or_else(|| Saved { root: root.into(), reviews: Vec::new() })
+        kept.unwrap_or_else(|| Saved { root: root.into(), reviews: Vec::new(), request: None })
     }
 
     /// The last review of a branch; of this range, if one is given.

@@ -1,6 +1,36 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ can’t be reached. %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ не отвечает. %@"
+          }
+        }
+      }
+    },
+    "%@ doesn’t accept the token": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ не принимает токен"
+          }
+        }
+      }
+    },
+    "%@ doesn’t accept this token": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ не принимает этот токен"
+          }
+        }
+      }
+    },
     "%@ is no longer in the repository": {
       "localizations": {
         "ru": {
@@ -17,6 +47,68 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ не репозиторий Git"
+          }
+        }
+      }
+    },
+    "%@ is not a copy of %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — не копия %@"
+          }
+        }
+      }
+    },
+    "%lld changes": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld change"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changes"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменения"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменений"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменение"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменения"
+                }
+              }
+            }
           }
         }
       }
@@ -125,6 +217,58 @@
         }
       }
     },
+    "%lld lines": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld line"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lines"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld строки"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld строк"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld строка"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld строки"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld of %lld": {
       "localizations": {
         "ru": {
@@ -207,6 +351,36 @@
         }
       }
     },
+    "Access token": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Токен доступа"
+          }
+        }
+      }
+    },
+    "Add a GitLab Account…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить аккаунт GitLab…"
+          }
+        }
+      }
+    },
+    "Address of GitLab": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Адрес GitLab"
+          }
+        }
+      }
+    },
     "An empty file": {
       "localizations": {
         "ru": {
@@ -237,6 +411,26 @@
         }
       }
     },
+    "Asking %@…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Спрашиваем %@…"
+          }
+        }
+      }
+    },
+    "Asking GitLab…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Спрашиваем GitLab…"
+          }
+        }
+      }
+    },
     "Changed": {
       "localizations": {
         "ru": {
@@ -253,6 +447,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Изменился после того, как вы его прочитали"
+          }
+        }
+      }
+    },
+    "Choose Its Folder…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать его папку…"
           }
         }
       }
@@ -327,6 +531,16 @@
         }
       }
     },
+    "Create a Token in the Browser…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать токен в браузере…"
+          }
+        }
+      }
+    },
     "Cut": {
       "localizations": {
         "ru": {
@@ -363,6 +577,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Во весь экран"
+          }
+        }
+      }
+    },
+    "Enter a New Token…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ввести новый токен…"
           }
         }
       }
@@ -437,6 +661,16 @@
         }
       }
     },
+    "Find a merge request, or paste its link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найти запрос на слияние или вставить ссылку"
+          }
+        }
+      }
+    },
     "Find in This File…": {
       "localizations": {
         "ru": {
@@ -453,6 +687,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Найти в этом файле"
+          }
+        }
+      }
+    },
+    "Fold or Unfold All Blocks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть или развернуть все блоки"
+          }
+        }
+      }
+    },
+    "Fold or Unfold the Block": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть или развернуть блок"
+          }
+        }
+      }
+    },
+    "Fold the block": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть блок"
           }
         }
       }
@@ -497,6 +761,26 @@
         }
       }
     },
+    "Get the Latest Version of the Merge Request": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Получить последнюю версию запроса на слияние"
+          }
+        }
+      }
+    },
+    "Getting !%lld %@…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Получаем !%lld %@…"
+          }
+        }
+      }
+    },
     "Git isn’t installed. Apple’s command line tools have it.": {
       "localizations": {
         "ru": {
@@ -507,12 +791,42 @@
         }
       }
     },
+    "GitLab Accounts…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аккаунты GitLab…"
+          }
+        }
+      }
+    },
+    "GitLab accounts": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аккаунты GitLab"
+          }
+        }
+      }
+    },
     "Go Back": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Вернуться назад"
+          }
+        }
+      }
+    },
+    "Go On with %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Продолжить с %@"
           }
         }
       }
@@ -719,6 +1033,16 @@
         }
       }
     },
+    "Merge requests need an account at GitLab": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для запросов на слияние нужен аккаунт GitLab"
+          }
+        }
+      }
+    },
     "Minimize": {
       "localizations": {
         "ru": {
@@ -735,6 +1059,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ночь"
+          }
+        }
+      }
+    },
+    "None of your folders is a copy of %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Среди ваших папок нет копии %@"
           }
         }
       }
@@ -799,6 +1133,16 @@
         }
       }
     },
+    "Only https will do: with http, anyone on the way could read the token": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подойдёт только https: по http токен можно подсмотреть по дороге"
+          }
+        }
+      }
+    },
     "Open": {
       "localizations": {
         "ru": {
@@ -819,6 +1163,16 @@
         }
       }
     },
+    "Open a Merge Request…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть запрос на слияние…"
+          }
+        }
+      }
+    },
     "Open a Repository…": {
       "localizations": {
         "ru": {
@@ -835,6 +1189,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открыть в другой программе"
+          }
+        }
+      }
+    },
+    "Open the Merge Request in the Browser": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть запрос на слияние в браузере"
           }
         }
       }
@@ -1169,6 +1533,26 @@
         }
       }
     },
+    "Sign In": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Войти"
+          }
+        }
+      }
+    },
+    "Sign Out": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выйти"
+          }
+        }
+      }
+    },
     "Since %@": {
       "localizations": {
         "ru": {
@@ -1205,6 +1589,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Начать ревью"
+          }
+        }
+      }
+    },
+    "Such as gitlab.example.com": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Например, gitlab.example.com"
           }
         }
       }
@@ -1353,6 +1747,16 @@
         }
       }
     },
+    "The token needs the scope read_api. It is kept in the Keychain of this Mac and sent only to %@.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Токену нужно право read_api. Он хранится в Связке ключей этого Mac и отправляется только на %@."
+          }
+        }
+      }
+    },
     "The whole branch": {
       "localizations": {
         "ru": {
@@ -1383,6 +1787,36 @@
         }
       }
     },
+    "There are no open merge requests for you": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открытых запросов на слияние для вас нет"
+          }
+        }
+      }
+    },
+    "There is a newer version, but this folder has changes of its own": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть версия новее, но в этой папке свои изменения"
+          }
+        }
+      }
+    },
+    "There is no GitLab at %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По адресу %@ нет GitLab"
+          }
+        }
+      }
+    },
     "There is no folder %@": {
       "localizations": {
         "ru": {
@@ -1403,6 +1837,46 @@
         }
       }
     },
+    "There is no such merge request, or your account can’t see it": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Такого запроса на слияние нет, или он вам не виден"
+          }
+        }
+      }
+    },
+    "This is the latest version": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это последняя версия"
+          }
+        }
+      }
+    },
+    "This is the latest version now": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Теперь здесь последняя версия"
+          }
+        }
+      }
+    },
+    "This token can’t read merge requests: it needs the scope read_api": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот токен не даёт читать запросы на слияние: ему нужно право read_api"
+          }
+        }
+      }
+    },
     "To": {
       "localizations": {
         "ru": {
@@ -1419,6 +1893,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Слишком большой, чтобы читать"
+          }
+        }
+      }
+    },
+    "Unfold the block": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Развернуть блок"
           }
         }
       }
@@ -1543,12 +2027,32 @@
         }
       }
     },
+    "draft": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "черновик"
+          }
+        }
+      }
+    },
     "its last commit": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "её последний коммит"
+          }
+        }
+      }
+    },
+    "its token is deleted from the Keychain": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "токен удаляется из Связки ключей"
           }
         }
       }
@@ -1773,6 +2277,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "без незакоммиченного"
+          }
+        }
+      }
+    },
+    "your review": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ждёт вас"
           }
         }
       }

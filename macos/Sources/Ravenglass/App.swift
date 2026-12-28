@@ -2,6 +2,7 @@
 
 import AppKit
 import Islands
+import RavenglassRust
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     static let shared = AppDelegate()
@@ -85,6 +86,31 @@ import Islands
 
     @objc func openFolder(_ sender: Any?) { chooseFolders().forEach { open($0.path) } }
 
+    @objc private func openRequest(_ sender: Any?) { front.openRequest(sender) }
+    @objc private func showAccounts(_ sender: Any?) { front.showAccounts(sender) }
+
+    /// The window to ask something in.
+    private var front: ReviewWindow {
+        let w = NSApp.keyWindow as? ReviewWindow ?? windows.last ?? newWindow()
+        w.makeKeyAndOrderFront(nil)
+        return w
+    }
+
+    /// Where a copy of a project may be.
+    var folders: [String] {
+        var out: [String] = []
+        for f in windows.compactMap(\.folder) + Settings.recent where !out.contains(f) { out.append(f) }
+        return out
+    }
+
+    func set(accounts: [AccountItem]) {
+        Settings.accounts = accounts
+        for w in windows { w.core?.send(input: .accounts(accounts: accounts)) }
+    }
+
+    /// A script looks where it leads instead.
+    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
     /// Asks with the system's panel. A script gives the answer itself: the
     /// panel is another program's, and breaks if it is told what to choose.
     var chooseFolders: () -> [URL] = {
@@ -163,21 +189,21 @@ import Islands
             return i
         }
         let line = { NSMenuItem.separator() }
-        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!), down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!), down = String(UnicodeScalar(NSDownArrowFunctionKey)!), left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
 
         let services = NSMenu()
         NSApp.servicesMenu = services
         let servicesItem = item(tr("Services"), nil)
         servicesItem.submenu = services
         _ = menu("Ravenglass", [
-            item(tr("About Ravenglass"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))), line(), servicesItem, line(),
+            item(tr("About Ravenglass"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))), line(), item(tr("GitLab Accounts…"), #selector(showAccounts), own: true), line(), servicesItem, line(),
             item(tr("Hide Ravenglass"), #selector(NSApplication.hide(_:)), "h"), item(tr("Hide Others"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item(tr("Show All"), #selector(NSApplication.unhideAllApplications(_:))), line(), item(tr("Quit Ravenglass"), #selector(NSApplication.terminate(_:)), "q"),
         ])
         let recent = sub(tr("Open Recent"), [])
         recent.submenu?.delegate = self
         _ = menu(tr("File"), [
-            item(tr("Open a Repository…"), #selector(openFolder), "o", own: true), recent, line(),
+            item(tr("Open a Repository…"), #selector(openFolder), "o", own: true), recent, item(tr("Open a Merge Request…"), #selector(openRequest), "m", [.command, .shift], own: true), line(),
             item(tr("Choose What to Review…"), #selector(ReviewWindow.chooseRange), "r"), line(), item(tr("Close"), #selector(NSWindow.performClose(_:)), "w"),
         ])
         _ = menu(tr("Edit"), [
@@ -190,10 +216,12 @@ import Islands
             item(tr("Show the Next File"), #selector(ReviewWindow.nextFile), down, [.option, .command]), item(tr("Show the Previous File"), #selector(ReviewWindow.previousFile), up, [.option, .command]), line(),
             item(tr("Mark as Read"), #selector(ReviewWindow.toggleRead), "r", [.command, .shift]), item(tr("Mark as Read and Go On"), #selector(ReviewWindow.readAndNext), "\r"), line(),
             item(tr("Show or Hide the Old Code"), #selector(ReviewWindow.toggleOld), "d", [.command, .shift]), item(tr("Show or Hide All Old Code"), #selector(ReviewWindow.toggleOldAll), "d", [.command, .shift, .option]), line(),
-            item(tr("Go to a File…"), #selector(ReviewWindow.goToFile), "p"), item(tr("Go Back"), #selector(ReviewWindow.goBack), "["),
+            item(tr("Go to a File…"), #selector(ReviewWindow.goToFile), "p"), item(tr("Go Back"), #selector(ReviewWindow.goBack), "["), line(),
+            item(tr("Get the Latest Version of the Merge Request"), #selector(ReviewWindow.getLatest)), item(tr("Open the Merge Request in the Browser"), #selector(ReviewWindow.showRequest)),
         ])
         _ = menu(tr("View"), [
             item(tr("Show Only Changes"), #selector(ReviewWindow.toggleFold), "e", [.command, .shift]), item(tr("Show All Files"), #selector(ReviewWindow.toggleAll), "a", [.command, .shift]),
+            item(tr("Fold or Unfold the Block"), #selector(ReviewWindow.toggleBlock), left, [.option, .command]), item(tr("Fold or Unfold All Blocks"), #selector(ReviewWindow.toggleBlocks), left, [.option, .command, .shift]), line(),
             item(tr("Hide the List"), #selector(ReviewWindow.toggleSidebar), "s", [.command, .control]), line(),
             sub(tr("Theme"), Island.Theme.all.map { item(tr($0.name), #selector(pickTheme), "", [], $0.id, own: true) }),
             sub(tr("Light or Dark"), [item(tr("As in the System"), #selector(pickLight), "", [], "system", own: true), item(tr("Light"), #selector(pickLight), "", [], "light", own: true), item(tr("Dark"), #selector(pickLight), "", [], "dark", own: true)]),

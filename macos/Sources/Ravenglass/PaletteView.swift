@@ -22,7 +22,24 @@ final class PaletteView: Floating {
         init(_ make: @escaping @autoclosure () -> Words, pick: @escaping () -> Void) { (self.make, self.pick) = (make, pick) }
     }
 
-    let field = Field(.field, shade: false)
+    struct Content {
+        var hint: String
+        /// What was chosen a step before.
+        var chosen: String?
+        var lines: [Line]
+        /// A word about them, or in place of them.
+        var note = ""
+        /// The lines are what can be done about the note.
+        var noteIsFirst = false
+        /// At the end of the field: what goes on.
+        var aside = ""
+        var isSecret = false
+        var symbol = "magnifyingglass"
+    }
+
+    let field = Field(.field, shade: false), secret = Field(.field, shade: false, isSecret: true)
+    /// The one that is typed into.
+    var active: Field { secret.isHidden ? field : secret }
     var onQuery: (String) -> Void = { _ in }
     var onBack: () -> Void = {}
     var onClose: () -> Void = {}
@@ -32,58 +49,75 @@ final class PaletteView: Floating {
     private let chipLabel = Label("", .small)
     private let list = PaletteList()
     private let rule = CALayer()
-    private let empty = Label("", .row, { $0.dim })
+    private let note = Label("", .row, { $0.dim }, rows: 4), aside = Label("", .small, { $0.dim }, align: .right)
+    private var noteIsFirst = false
+    private var symbol = "magnifyingglass"
 
     init() {
         super.init(radius: Island.Radius.palette, shadow: .palette)
         isHidden = true
         glass.imageScaling = .scaleNone
         layer?.addSublayer(rule)
-        for v in [glass, field, chip, list, empty] { addSubview(v) }
+        secret.isHidden = true
+        for v in [glass, field, secret, chip, list, note, aside] { addSubview(v) }
         chip.addSubview(chipLabel)
         chip.onPress = { [weak self] in self?.onBack() }
         chip.isOn = true
-        field.onChange = { [weak self] in self?.onQuery($0) }
-        field.onCommand = { [weak self] s in
-            guard let self else { return false }
-            switch s {
-            case #selector(moveUp(_:)): list.move(-1)
-            case #selector(moveDown(_:)): list.move(1)
-            case #selector(scrollPageUp(_:)), #selector(pageUp(_:)): list.move(-8)
-            case #selector(scrollPageDown(_:)), #selector(pageDown(_:)): list.move(8)
-            case #selector(insertNewline(_:)): list.choose()
-            case #selector(cancelOperation(_:)): onClose()
-            case #selector(deleteBackward(_:)) where field.text.stringValue.isEmpty && !chip.isHidden: onBack()
-            default: return false
-            }
-            return true
+        for f in [field, secret] {
+            f.onChange = { [weak self] in self?.onQuery($0) }
+            f.onCommand = { [weak self] in self?.did($0) ?? false }
         }
         restyle()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private func did(_ s: Selector) -> Bool {
+        switch s {
+        case #selector(moveUp(_:)): list.move(-1)
+        case #selector(moveDown(_:)): list.move(1)
+        case #selector(scrollPageUp(_:)), #selector(pageUp(_:)): list.move(-8)
+        case #selector(scrollPageDown(_:)), #selector(pageDown(_:)): list.move(8)
+        case #selector(insertNewline(_:)): list.choose()
+        case #selector(cancelOperation(_:)): onClose()
+        case #selector(deleteBackward(_:)) where active.text.stringValue.isEmpty && !chip.isHidden: onBack()
+        default: return false
+        }
+        return true
+    }
+
     override func restyle() {
         super.restyle()
         guard rule.superlayer != nil else { return }
         rule.backgroundColor = Look.now.line
-        glass.image = Symbols.image("magnifyingglass", size: Island.Icon.field)
+        glass.image = Symbols.image(symbol, size: Island.Icon.field)
         glass.contentTintColor = Look.now.dim.ns
         list.needsDisplay = true
     }
 
-    /// `chosen`: the first point, when the second is asked for.
-    func show(hint: String, chosen: String?, lines: [Line], isNew: Bool) {
-        field.hint = hint
-        chip.isHidden = chosen == nil
-        chipLabel.stringValue = chosen ?? ""
-        list.show(lines, reset: isNew)
-        empty.stringValue = lines.isEmpty ? tr("Nothing found") : ""
+    func show(_ c: Content, isNew: Bool) {
+        (secret.isHidden, field.isHidden) = (!c.isSecret, c.isSecret)
+        if !c.isSecret { secret.text.stringValue = "" }
+        active.hint = c.hint
+        if symbol != c.symbol { symbol = c.symbol; restyle() }
+        chip.isHidden = c.chosen == nil
+        chipLabel.stringValue = c.chosen ?? ""
+        chip.setAccessibilityLabel(c.chosen)
+        list.show(c.lines, reset: isNew)
+        (note.stringValue, aside.stringValue, noteIsFirst) = (c.note, c.aside, c.noteIsFirst || c.lines.isEmpty)
         superview?.needsLayout = true
         needsLayout = true
     }
 
-    var fit: CGFloat { Island.Palette.head + 1 + (list.lines.isEmpty ? 44 : min(list.full, Island.Palette.listMax) + 2 * Island.Palette.inset) }
+    var said: String { note.stringValue }
+    var titles: [String] { list.lines.map(\.words.title) }
+
+    func fit(_ width: CGFloat) -> CGFloat {
+        Island.Palette.head + 1 + (list.lines.isEmpty ? 0 : min(list.full, Island.Palette.listMax) + 2 * Island.Palette.inset) + noteHeight(width)
+    }
+
+    /// With 14 above it and 12 under it.
+    private func noteHeight(_ width: CGFloat) -> CGFloat { note.stringValue.isEmpty ? 0 : note.high(width - Island.Palette.text - 16) + 26 }
 
     override func layout() {
         super.layout()
@@ -96,10 +130,13 @@ final class PaletteView: Floating {
             chipLabel.frame = NSRect(x: 8, y: 4, width: c - 14, height: 16)
             x += c + 8
         }
-        field.frame = NSRect(x: x, y: 0, width: w - x - 16, height: head)
+        let a = aside.wide
+        aside.frame = NSRect(x: w - a - 16, y: (head - 16) / 2, width: a, height: 16)
+        for f in [field, secret] { f.frame = NSRect(x: x, y: 0, width: w - x - 16 - (a > 0 ? a + 10 : 0), height: head) }
         Motion.still { rule.frame = CGRect(x: 0, y: head, width: w, height: Island.Stroke.hairline) }
-        list.frame = NSRect(x: Island.Palette.inset, y: head + 1 + Island.Palette.inset, width: w - 2 * Island.Palette.inset, height: max(0, bounds.height - head - 1 - 2 * Island.Palette.inset))
-        empty.frame = NSRect(x: Island.Palette.text, y: head + 14, width: w - 60, height: 18)
+        let words = noteHeight(w), top = head + 1 + (noteIsFirst ? words : 0)
+        list.frame = NSRect(x: Island.Palette.inset, y: top + Island.Palette.inset, width: w - 2 * Island.Palette.inset, height: max(0, bounds.height - head - 1 - words - 2 * Island.Palette.inset))
+        note.frame = NSRect(x: Island.Palette.text, y: (noteIsFirst ? head + 1 : bounds.height - words) + 13, width: w - Island.Palette.text - 16, height: max(0, words - 26))
     }
 
     /// From a little higher and a little smaller.

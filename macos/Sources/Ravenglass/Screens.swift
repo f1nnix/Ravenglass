@@ -43,8 +43,8 @@ final class StartCard: NSView, Styled {
     }
 
     func show(_ s: Snapshot) {
-        name.stringValue = s.name
-        branch.stringValue = s.branch ?? tr("no branch")
+        name.stringValue = s.request.map { "!\($0.number)" } ?? s.name
+        branch.stringValue = s.request?.title ?? s.branch ?? tr("no branch")
         let ends = [RangeWords.from(s), RangeWords.to(s)]
         for i in 0..<2 { (titles[i].stringValue, details[i].stringValue) = (ends[i].title, ends[i].detail) }
         range.setAccessibilityValue("\(ends[0].title), \(ends[1].title)")
@@ -93,10 +93,11 @@ final class StartCard: NSView, Styled {
 final class Welcome: NSView, Styled {
     var onOpen: () -> Void = {}
     var onRecent: (String) -> Void = { _ in }
+    var onRequest: () -> Void = {}
 
     private let name = Label("Ravenglass", .welcome, align: .center)
     private let line = Label("", .button, { $0.dim }, align: .center)
-    private let open = FilledButton(tr("Open a Repository…"))
+    private let open = FilledButton(tr("Open a Repository…")), request = WordButton(tr("Open a Merge Request…"))
     private var rows: [RecentRow] = []
 
     override var isFlipped: Bool { true }
@@ -104,8 +105,9 @@ final class Welcome: NSView, Styled {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        for v in [name, line, open] { addSubview(v) }
+        for v in [name, line, open, request] { addSubview(v) }
         open.onPress = { [weak self] in self?.onOpen() }
+        request.onPress = { [weak self] in self?.onRequest() }
         restyle()
     }
 
@@ -128,7 +130,7 @@ final class Welcome: NSView, Styled {
     override func layout() {
         super.layout()
         let w = min(bounds.width - 40, 380), x = ((bounds.width - w) / 2).rounded(), row = Island.Row.height
-        let list = rows.isEmpty ? 0 : 28 + CGFloat(rows.count) * row, h = 34 + 20 + 24 + 34 + list
+        let list = rows.isEmpty ? 0 : 28 + CGFloat(rows.count) * row, h = 34 + 20 + 24 + 34 + 8 + Island.Button.height + list
         var y = max(40, ((bounds.height - h) * 0.42).rounded())
         name.frame = NSRect(x: x, y: y, width: w, height: 32)
         y += 36
@@ -136,7 +138,10 @@ final class Welcome: NSView, Styled {
         y += 20 + 24
         let fit = open.fit
         open.frame = NSRect(x: ((bounds.width - fit.width) / 2).rounded(), y: y, width: fit.width, height: fit.height)
-        y += fit.height + 28
+        y += fit.height + 8
+        let words = request.fit
+        request.frame = NSRect(x: ((bounds.width - words.width) / 2).rounded(), y: y, width: words.width, height: words.height)
+        y += words.height + 24
         for r in rows {
             r.frame = NSRect(x: x, y: y, width: w, height: row)
             r.isHidden = y + row > bounds.height - 12

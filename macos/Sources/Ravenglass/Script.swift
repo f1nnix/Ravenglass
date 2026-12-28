@@ -12,6 +12,7 @@
 //   buttons                every button that is seen gets the clicks on it
 //   panel                  the system's open panel is here; cancel it
 //   choose PATH            from now on it isn't asked: this is the answer
+//   window N               go on in the N-th window; the first is 1
 //   roll X Y D N           the wheel N times, 8 ms apart
 //   do ACTION [TITLE]      an item of the menu: find:, toggleSidebar: …
 //   cannot ACTION          that item is disabled now
@@ -31,8 +32,8 @@ import Islands
 import RavenglassRust
 
 @MainActor final class Script {
-    static let file = ProcessInfo.processInfo.environment["RAVENGLASS_SCRIPT"]
-    static var isOn: Bool { file != nil }
+    nonisolated static let file = ProcessInfo.processInfo.environment["RAVENGLASS_SCRIPT"]
+    nonisolated static var isOn: Bool { file != nil }
     private static var running: Script?
 
     private var window: ReviewWindow
@@ -44,6 +45,7 @@ import RavenglassRust
     private var document: UInt64 = 0
     private var takes = 0
     private var isTimed = false
+    private var link = ""
 
     static func begin() -> Bool {
         guard let file, let text = try? String(contentsOfFile: file, encoding: .utf8) else { return isOn }
@@ -66,6 +68,7 @@ import RavenglassRust
     }
 
     private func show() {
+        AppDelegate.shared.openLink = { [weak self] in self?.link = $0.absoluteString }
         window.setFrame(NSRect(x: 80, y: 80, width: 1180, height: 780), display: true)
         window.orderFrontRegardless()
         window.onTake = { [weak self] in self?.takes += 1 }
@@ -118,6 +121,13 @@ import RavenglassRust
             window = AppDelegate.shared.newWindow()
             show()
             await perform("open \(path)")
+        case "window":
+            let i = Int(n.first ?? 1) - 1
+            let ok = await until("a window") { _ in AppDelegate.shared.windows.count > i }
+            guard ok else { return check(false, "there are \(AppDelegate.shared.windows.count)") }
+            window = AppDelegate.shared.windows[i]
+            show()
+            await settle()
         case "key": for k in words.dropFirst() { press(k); await turn() }
         case "type":
             if let e = window.firstResponder as? NSTextView { e.insertText(rest, replacementRange: NSRange(location: NSNotFound, length: 0)) }
@@ -170,6 +180,7 @@ import RavenglassRust
             p.currentDirectoryURL = window.folder.map { URL(filePath: $0) }
             try? p.run()
             p.waitUntilExit()
+            check(p.terminationStatus == 0, "it ended with \(p.terminationStatus)")
         case "wait": if let ms = n.first { try? await Task.sleep(for: .milliseconds(Int(ms))) } else { await settle() }
         case "until":
             let ok = await until(rest) { [self] _ in value(words[1]) == words.dropFirst(2).joined(separator: " ") || (words[1] == "doc" && window.code.doc?.id != document) }
@@ -237,13 +248,27 @@ import RavenglassRust
         case "current": o?.current.map(String.init) ?? ""
         case "old": o.map { $0.old.map(String.init).joined(separator: ",") } ?? ""
         case "fold": "\(s?.fold ?? false)"
+        case "closed": o.map { $0.closed.map(String.init).joined(separator: ",") } ?? ""
         case "all": "\(s?.all ?? false)"
         case "rows": "\(window.tree.rows.count)"
         case "files": window.tree.rows.filter { !$0.isFolder }.map(\.path).joined(separator: " ")
         case "selected": window.code.selectedText ?? ""
         case "text": window.code.doc.map { d in (0..<min(d.new.count, 1)).map(d.new.string).joined() } ?? ""
         case "top": "\(window.code.sight.top)"
-        case "palette": s?.palette.map { $0.files ? "files" : $0.from == nil ? "points" : "second" } ?? ""
+        case "palette":
+            switch s?.palette?.kind {
+            case .files: "files"
+            case .points: s?.palette?.from == nil ? "points" : "second"
+            case .requests: "requests"
+            case nil: ""
+            }
+        case "says": window.paletteSays
+        case "lines": window.paletteLines.joined(separator: ", ")
+        case "toast": window.toastSays
+        case "title": window.title
+        case "folder": window.folder ?? ""
+        case "link": link
+        case "accounts": Settings.accounts.map { "\($0.user)" }.joined(separator: " ")
         case "sidebar": "\(!Settings.isSidebarHidden)"
         case "finding": "\(window.finding)"
         case "from": "\(s?.from?.kind ?? .now)"
@@ -341,7 +366,7 @@ import RavenglassRust
 
     private static let codes: [String: UInt16] = [
         "space": 49, "return": 36, "esc": 53, "up": 126, "down": 125, "left": 123, "right": 124, "pageup": 116, "pagedown": 121, "home": 115, "end": 119, "delete": 51,
-        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "f7": 98,
+        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6,
     ]
 
     private func press(_ name: String) {

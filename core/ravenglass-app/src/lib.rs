@@ -9,24 +9,31 @@
 //! * [`tree`]: the folder's files as a tree, and the rows of it that are seen;
 //! * [`model`]: the review: opening, listing, loading, reading, marks;
 //! * [`points`]: from what to what: the two lists to choose from;
+//! * [`hub`], [`requests`]: merge requests: the list, and getting one here;
 //! * [`saved`]: what is kept until the next time;
 //! * [`fuzzy`]: finding by a few letters.
 
 pub mod fuzzy;
+pub mod hub;
 pub mod model;
 pub mod ops;
 pub mod points;
+pub mod requests;
 pub mod saved;
 pub mod tree;
 pub mod view;
+
+use std::sync::Arc;
 
 use crux_core::macros::effect;
 use crux_core::render::{RenderOperation, render};
 use crux_core::{App, Command};
 
-pub use model::{Model, Phase, Reveal, Seen, Target, Toast};
+pub use hub::{Asked, HubTrouble};
+pub use model::{Model, PaletteKind, Phase, Reveal, Seen, Target, Toast};
 pub use ops::*;
 pub use points::{PointKind, PointRow};
+pub use requests::{Account, Remote, Request, RequestRow, Why};
 pub use tree::{Row, Tree};
 pub use view::{OpenView, PaletteRow, PaletteView, TreeRow, ViewModel};
 
@@ -38,6 +45,7 @@ pub enum Effect {
     Git(GitOp),
     Watch(WatchOp),
     Store(StoreOp),
+    Web(WebOp),
     Time(TimeOp),
 }
 
@@ -74,6 +82,13 @@ pub enum Event {
     SetFold(bool),
     /// Show the lines folded before change `n`.
     OpenGap(u32),
+    /// Fold the block that begins at `line`, or unfold it (`None`: the one
+    /// the reader is in; `seen` is on the screen now).
+    ToggleBlock { line: Option<u32>, seen: Seen },
+    /// The same for the whole file: only the names are left, or all is seen.
+    ToggleBlocks,
+    /// Unfold whatever hides this line.
+    ShowLine(u32),
     ShowAll(bool),
     ToggleFolder(String),
 
@@ -82,6 +97,12 @@ pub enum Event {
     ReadAndNext,
 
     Palette(PaletteInput),
+    /// The accounts at GitLab, as they are now.
+    Accounts(Vec<Account>),
+    /// This folder is the copy of the project that wasn't found.
+    GetIn(String),
+    /// The merge request of this folder, as it is now.
+    GetLatest,
     Shell(Box<Reply>),
 }
 
@@ -91,6 +112,8 @@ pub enum PaletteInput {
     Files,
     /// Choose from what to what.
     Points,
+    /// Choose a merge request; a copy of its project may be in `folders`.
+    Requests { folders: Vec<String> },
     Query(String),
     /// Point number `n` of the list as it is now.
     Choose(u32),
@@ -109,6 +132,11 @@ pub enum Reply {
     Loaded { serial: u64, file: Wanted, loaded: Loaded },
     Points { serial: u64, points: Points },
     Resolved { query: String, commit: Option<Commit> },
+    Remotes { round: u64, remotes: Vec<Remote> },
+    Web { round: u64, address: String, asked: Asked, answer: WebAnswer },
+    Placed { round: u64, request: Arc<Request>, folder: Option<String>, result: Result<Placed, PlaceError> },
+    /// What was kept about the folder a request was put into.
+    Prior { placed: Placed, request: Arc<Request>, text: Option<String> },
     Changed,
     Slept(Nap),
 }
@@ -159,6 +187,14 @@ impl Out {
 
     pub fn load(&mut self, serial: u64, root: String) {
         self.0.push(Command::request_from_shell(StoreOp::Load { root }).then_send(move |text| Event::Shell(Box::new(Reply::Kept { serial, text }))));
+    }
+
+    pub fn load_for(&mut self, root: String, reply: impl FnOnce(Option<String>) -> Reply + Send + 'static) {
+        self.0.push(Command::request_from_shell(StoreOp::Load { root }).then_send(move |text| Event::Shell(Box::new(reply(text)))));
+    }
+
+    pub fn web(&mut self, op: WebOp, reply: impl FnOnce(WebAnswer) -> Reply + Send + 'static) {
+        self.0.push(Command::request_from_shell(op).then_send(move |answer| Event::Shell(Box::new(reply(answer)))));
     }
 
     pub fn save(&mut self, root: String, text: String) {

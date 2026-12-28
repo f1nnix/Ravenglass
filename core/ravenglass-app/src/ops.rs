@@ -6,6 +6,7 @@ use crux_core::capability::Operation;
 use ravenglass_text::Doc;
 use serde::{Deserialize, Serialize};
 
+use crate::requests::{Remote, Request};
 use crate::tree::Tree;
 
 // ----- from what to what -------------------------------------------------------
@@ -43,7 +44,8 @@ impl Range {
 
 // ----- git ---------------------------------------------------------------------
 
-/// Reading a repository. Nothing here ever writes into it.
+/// Reading a repository. Only `Place` ever writes into one, and only because
+/// the user asked for that merge request.
 #[derive(Clone, Debug)]
 pub enum GitOp {
     /// The repository `path` is in.
@@ -58,6 +60,12 @@ pub enum GitOp {
     Points,
     /// The commit a revision names.
     Resolve { rev: String },
+    /// Where the folder's work is pushed to and pulled from.
+    Remotes,
+    /// Put a merge request into a folder of its own: a worktree of the first
+    /// of `folders` that is a copy of its project. `beside`: folders next to
+    /// these will do too.
+    Place { request: Arc<Request>, folders: Vec<String>, beside: bool },
 }
 
 #[derive(Debug)]
@@ -68,10 +76,40 @@ pub enum GitOutput {
     Loaded(Box<Loaded>),
     Points(Points),
     Resolved(Option<Commit>),
+    Remotes(Vec<Remote>),
+    Placed(Result<Placed, PlaceError>),
 }
 
 impl Operation for GitOp {
     type Output = GitOutput;
+}
+
+/// A folder with the files of a merge request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub root: String,
+    pub branch: Option<String>,
+    /// The full name of the branch it is to be merged into, as it is here.
+    pub target: String,
+    pub state: PlacedState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacedState {
+    Made,
+    /// It was here, with the latest version.
+    Same,
+    /// It was here with an older version, and has the latest now.
+    Moved,
+    /// It has an older version and something of its own, so it was left alone.
+    Kept,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaceError {
+    /// None of the folders is a copy of the project.
+    NoCopy,
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +236,26 @@ pub struct Branch {
 }
 
 // ----- the rest ------------------------------------------------------------------
+
+/// Ask GitLab at `address`, in the name of the account there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebOp {
+    pub address: String,
+    /// After `/api/v4/`.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebAnswer {
+    /// 0: there was no answer, `trouble` says why.
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub trouble: Option<String>,
+}
+
+impl Operation for WebOp {
+    type Output = WebAnswer;
+}
 
 /// Hear of changes in the folder; every answer says there were some. A new
 /// watch replaces the one before.

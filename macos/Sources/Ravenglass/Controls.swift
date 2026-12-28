@@ -8,13 +8,16 @@ final class Label: NSTextField, Styled {
     var role: Island.Text { didSet { font = role.font } }
     var colour: (Look) -> CGColor { didSet { restyle() } }
 
-    init(_ s: String = "", _ role: Island.Text = .row, _ colour: @escaping (Look) -> CGColor = { $0.text }, align: NSTextAlignment = .left) {
+    /// `rows`: how many it may take; what doesn't fit is cut.
+    init(_ s: String = "", _ role: Island.Text = .row, _ colour: @escaping (Look) -> CGColor = { $0.text }, align: NSTextAlignment = .left, rows: Int = 1) {
         (self.role, self.colour) = (role, colour)
         super.init(frame: .zero)
         (isEditable, isSelectable, isBordered, drawsBackground) = (false, false, false, false)
         (stringValue, font, alignment) = (s, role.font, align)
-        lineBreakMode = .byTruncatingTail
-        cell?.usesSingleLineMode = true
+        lineBreakMode = rows > 1 ? .byWordWrapping : .byTruncatingTail
+        cell?.usesSingleLineMode = rows == 1
+        cell?.truncatesLastVisibleLine = true
+        maximumNumberOfLines = rows
         restyle()
     }
 
@@ -25,6 +28,9 @@ final class Label: NSTextField, Styled {
     /// Words are a part of what they stand on: of a button, or of a strip
     /// that moves the window.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// The height its text needs in this width.
+    func high(_ width: CGFloat) -> CGFloat { (cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 1000)).height ?? 0).rounded(.up) }
 
     /// The width its text needs.
     var wide: CGFloat { stringValue.isEmpty ? 0 : attributedStringValue.size().width.rounded(.up) + 5 }
@@ -154,6 +160,28 @@ final class FilledButton: Pressable {
     }
 }
 
+/// Words alone, beside the filled one.
+final class WordButton: Pressable {
+    private let label: Label
+
+    init(_ title: String) {
+        label = Label(title, .row, { $0.dim }, align: .center)
+        super.init()
+        addSubview(label)
+        setAccessibilityLabel(title)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    var fit: NSSize { NSSize(width: label.wide + 2 * Island.Button.pad, height: Island.Button.height) }
+
+    override func layout() {
+        super.layout()
+        let h = label.intrinsicContentSize.height
+        label.frame = NSRect(x: 0, y: ((bounds.height - h) / 2).rounded(), width: bounds.width, height: h)
+    }
+}
+
 /// Moves the window; a double click does what the system is set to.
 class DragStrip: NSView {
     override var isFlipped: Bool { true }
@@ -235,6 +263,8 @@ final class Toast: Floating {
 
     var fit: NSSize { NSSize(width: min(label.wide + 2 * Island.Toast.pad + 4, Island.Toast.max), height: label.intrinsicContentSize.height + 18) }
 
+    var said: String { label.stringValue }
+
     func say(_ s: String) {
         label.stringValue = s
         superview?.needsLayout = true
@@ -257,15 +287,15 @@ final class Toast: Floating {
 
 /// A field on a shade, without a border.
 final class Field: NSView, Styled, NSTextFieldDelegate {
-    let text = NSTextField()
+    let text: NSTextField
     var onChange: (String) -> Void = { _ in }
     /// A key that isn't typing: the selector the system has for it.
     var onCommand: (Selector) -> Bool = { _ in false }
     private let hasShade: Bool
     var hint = "" { didSet { restyle() } }
 
-    init(_ role: Island.Text, shade: Bool) {
-        hasShade = shade
+    init(_ role: Island.Text, shade: Bool, isSecret: Bool = false) {
+        (hasShade, text) = (shade, isSecret ? NSSecureTextField() : NSTextField())
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = Island.Radius.control

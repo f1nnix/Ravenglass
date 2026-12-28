@@ -1,0 +1,267 @@
+//! Merge requests: a server that is a bare repository beside, and answers
+//! as GitLab gives them.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::*;
+use parking_lot::Mutex;
+use ravenglass_app::*;
+use ravenglass_runtime::{Runtime, Ui};
+
+const AT: &str = "https://gitlab.test";
+
+/// Answers by the beginning of what is asked; anything else isn't there.
+#[derive(Default)]
+struct GitLab(Mutex<BTreeMap<String, (u16, String)>>);
+
+struct Shell(Arc<GitLab>);
+
+impl Ui for Shell {
+    fn render(&self) {}
+
+    fn web(&self, op: &WebOp) -> WebAnswer {
+        assert_eq!(op.address, AT);
+        let (status, body) = self.0.0.lock().iter().find(|a| op.path.starts_with(a.0)).map_or((404, "{}".into()), |a| a.1.clone());
+        WebAnswer { status, body: body.into(), trouble: None }
+    }
+}
+
+/// `~/dev/server.git`, the project; `author`, where the request is written;
+/// `web`, the user's copy.
+struct World {
+    web: Repository,
+    dev: PathBuf,
+    gitlab: Arc<GitLab>,
+}
+
+impl World {
+    fn new() -> World {
+        let web = Repository::new(&[("a.rs", "1\n2\n3\n"), ("b.rs", "1\n")]);
+        let dev = web.at.parent().unwrap().to_path_buf();
+        run(&dev, &["clone", "-q", "--bare", "repo", "server.git"]);
+        run(&dev, &["clone", "-q", "server.git", "author"]);
+        web.git(&format!("remote add origin {AT}/shop/web.git"));
+        web.git(&format!("config url.{}.insteadOf {AT}/shop/web.git", dev.join("server.git").display()));
+        let w = World { web, dev, gitlab: Arc::default() };
+        run(&w.author(), &["switch", "-qc", "cards"]);
+        w.push("cards", "a.rs", "1\ntwo\n3\n");
+        w.say("projects/shop%2Fweb/merge_requests/1", 200, &json("opened", ""));
+        w.say("projects/shop%2Fweb/merge_requests?", 200, &format!("[{}]", json("opened", "")));
+        w.say("merge_requests?", 200, "[]");
+        w
+    }
+
+    fn author(&self) -> PathBuf {
+        self.dev.join("author")
+    }
+
+    fn say(&self, path: &str, status: u16, body: &str) {
+        self.gitlab.0.lock().insert(path.into(), (status, body.into()));
+    }
+
+    /// The author writes, commits and pushes; the request has it.
+    fn push(&self, what: &str, path: &str, text: &str) -> String {
+        std::fs::write(self.author().join(path), text).unwrap();
+        run(&self.author(), &["add", "-A"]);
+        run(&self.author(), &["commit", "-qm", what]);
+        self.publish()
+    }
+
+    fn publish(&self) -> String {
+        run(&self.author(), &["push", "-qf", "origin", "HEAD:refs/heads/cards", "HEAD:refs/merge-requests/1/head"]);
+        run(&self.author(), &["rev-parse", "HEAD"])
+    }
+
+    fn made(&self) -> PathBuf {
+        self.dev.join("repo.worktrees/mr-1")
+    }
+
+    fn open(&self, at: &Path) -> App {
+        let support = self.dev.join("support");
+        let runtime = Runtime::start(support.clone(), Arc::new(Shell(self.gitlab.clone())));
+        runtime.send(Event::Accounts(vec![Account { address: AT.into(), user: "ann".into() }]));
+        runtime.send(Event::Open { path: at.to_str().unwrap().into(), range: None });
+        let app = App { runtime, support };
+        app.until("the folder", |v| v.repo.is_some() && !v.loading);
+        app
+    }
+
+    /// Opens the palette, picks the only request, and waits for the folder.
+    fn get(&self, app: &App) -> PathBuf {
+        let before = app.runtime.view().placed.map(|p| p.0);
+        app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+        app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1) && !v.asking);
+        app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
+        app.until("the folder of the request", |v| v.placed.as_ref().map(|p| p.0) != before && v.palette.is_none()).placed.unwrap().1.into()
+    }
+}
+
+fn json(state: &str, base: &str) -> String {
+    format!(r#"{{"iid":1,"title":"Gift cards","state":"{state}","source_branch":"cards","target_branch":"main","source_project_id":3,"target_project_id":3,"author":{{"name":"Ann"}},"references":{{"full":"shop/web!1"}},"updated_at":"2026-12-01T10:00:00Z","diff_refs":{{"base_sha":"{base}"}}}}"#)
+}
+
+fn changes(v: &ViewModel) -> Vec<String> {
+    v.rows.iter().filter(|r| !r.folder).map(|r| r.path.to_string()).collect()
+}
+
+#[test]
+fn a_request_is_read_in_a_folder_of_its_own() {
+    let w = World::new();
+    // The user is in the middle of something, and main has gone on.
+    w.web.git("switch -qc mine");
+    w.web.write("b.rs", "mine\n");
+    run(&w.author(), &["switch", "-q", "main"]);
+    std::fs::write(w.author().join("theirs.rs"), "x\n").unwrap();
+    run(&w.author(), &["add", "-A"]);
+    run(&w.author(), &["commit", "-qm", "theirs"]);
+    run(&w.author(), &["push", "-q", "origin", "main"]);
+    // Nothing that is in a repository is run.
+    let hook = w.web.at.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", w.dev.join("hooked").display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let state = || ["status --porcelain", "for-each-ref refs/heads", "rev-parse --abbrev-ref HEAD", "config --local --list"].map(|a| w.web.git(a));
+    let before = state();
+
+    let app = w.open(&w.web.at);
+    let at = w.get(&app);
+    assert_eq!(at, w.made());
+    assert_eq!(state(), before);
+    assert!(!w.dev.join("hooked").exists() && !w.web.at.join(".git/FETCH_HEAD").exists());
+    assert_eq!(run(&at, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+
+    // Another window opens it: straight to the reading, from where it parted
+    // with main, and it is known what it is.
+    let there = w.open(&at);
+    let v = there.until("the review", |v| v.phase == Phase::Review && v.open.is_some());
+    assert_eq!((changes(&v), v.range.unwrap().from), (vec!["a.rs".to_string()], Point::Branch("refs/remotes/origin/main".into())));
+    assert_eq!(v.request.map(|r| (r.number, r.title)), Some((1, "Gift cards".into())));
+}
+
+#[test]
+fn a_newer_version_comes_unless_something_would_be_lost() {
+    let w = World::new();
+    let app = w.open(&w.web.at);
+    let at = w.get(&app);
+    let head = || run(&at, &["rev-parse", "HEAD"]);
+    let there = w.open(&at);
+    let latest = |toast: Toast| {
+        let before = there.runtime.view().toast.map(|t| t.0);
+        there.runtime.send(Event::GetLatest);
+        there.until("a word about it", |v| v.toast.is_some_and(|t| Some(t.0) != before && t.1 == toast) && v.palette.is_none());
+    };
+    latest(Toast::Latest);
+    let second = w.push("more", "a.rs", "1\ntwo\nthree\n");
+    latest(Toast::Moved);
+    assert_eq!(head(), second);
+    // The author wrote it all anew.
+    run(&w.author(), &["commit", "-q", "--amend", "-m", "anew"]);
+    let third = w.publish();
+    latest(Toast::Moved);
+    assert_eq!(head(), third);
+    // Something of the user's is there.
+    std::fs::write(at.join("b.rs"), "mine\n").unwrap();
+    let fourth = w.push("and more", "a.rs", "4\n");
+    latest(Toast::Kept);
+    assert_eq!((head(), std::fs::read_to_string(at.join("b.rs")).unwrap()), (third.clone(), "mine\n".into()));
+    run(&at, &["commit", "-qam", "mine"]);
+    latest(Toast::Kept);
+    run(&at, &["checkout", "-q", "--detach", &third]);
+    assert_eq!(w.get(&app), at);
+    assert_eq!(head(), fourth);
+}
+
+#[test]
+fn a_worktree_with_its_branch_is_the_one_to_read() {
+    let w = World::new();
+    w.web.git("fetch -q origin cards");
+    w.web.git("worktree add -q -b cards ../agent FETCH_HEAD");
+    let app = w.open(&w.web.at);
+    assert_eq!(w.get(&app), w.dev.join("agent"));
+    assert!(!w.made().exists());
+    // It has an older version: the request gets a folder of its own.
+    w.push("more", "a.rs", "5\n");
+    assert_eq!(w.get(&app), w.made());
+}
+
+#[test]
+fn a_folder_that_was_thrown_away_is_made_again() {
+    let w = World::new();
+    std::fs::create_dir_all(w.made()).unwrap();
+    std::fs::write(w.made().join("notes"), "mine\n").unwrap();
+    let app = w.open(&w.web.at);
+    let at = w.get(&app);
+    assert_eq!(at, w.dev.join("repo.worktrees/mr-1-2"));
+    std::fs::remove_dir_all(&at).unwrap();
+    assert_eq!(w.get(&app), at);
+    assert!(at.join("a.rs").exists() && w.made().join("notes").exists());
+}
+
+#[test]
+fn a_copy_of_the_project_is_looked_for() {
+    let w = World::new();
+    let other = Repository::new(&[("x", "x\n")]);
+    w.say("merge_requests?", 200, &format!("[{}]", json("opened", "")));
+    let app = w.open(&other.at);
+    app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+    app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1));
+    app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
+    app.until("no copy", |v| matches!(v.trouble, Some(HubTrouble::NoCopy(_))) && v.getting.is_none());
+    app.runtime.send(Event::GetIn(other.at.to_str().unwrap().into()));
+    app.until("another project", |v| matches!(v.trouble, Some(HubTrouble::Another { .. })));
+    app.runtime.send(Event::GetIn(w.web.at.to_str().unwrap().into()));
+    app.until("the folder", |v| v.placed.is_some());
+    // One beside a folder that is known is found without a question.
+    app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![w.dev.join("author").to_str().unwrap().into()] }));
+    app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1));
+    let before = app.runtime.view().placed;
+    app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
+    app.until("the folder again", |v| v.placed != before);
+}
+
+#[test]
+fn a_merged_request_is_read_from_its_beginning() {
+    let w = World::new();
+    let base = w.web.git("rev-parse main");
+    run(&w.author(), &["push", "-q", "origin", "HEAD:main"]);
+    run(&w.author(), &["push", "-q", "origin", ":cards"]);
+    w.say("projects/shop%2Fweb/merge_requests/1", 200, &json("merged", &base));
+    w.say("projects/shop%2Fweb/merge_requests?", 200, "[]");
+    let app = w.open(&w.web.at);
+    app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+    app.until("no requests", |v| v.palette.is_some() && !v.asking);
+    app.runtime.send(Event::Palette(PaletteInput::Query(format!("{AT}/shop/web/-/merge_requests/1/diffs"))));
+    app.until("the one", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1));
+    app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
+    let at = app.until("the folder", |v| v.placed.is_some()).placed.unwrap().1;
+    let v = w.open(Path::new(&at)).until("the review", |v| v.phase == Phase::Review && v.open.is_some());
+    assert_eq!((changes(&v), v.range.unwrap().from), (vec!["a.rs".to_string()], Point::Rev(base)));
+}
+
+#[test]
+fn trouble_is_said() {
+    let w = World::new();
+    let app = w.open(&w.web.at);
+    let ask = || app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+    w.say("merge_requests?", 401, "{}");
+    ask();
+    let v = app.until("denied", |v| matches!(v.trouble, Some(HubTrouble::Denied { .. })) && !v.asking);
+    // What did answer is there.
+    assert_eq!(v.palette.unwrap().rows.len(), 1);
+    w.say("merge_requests?", 200, "<html>");
+    ask();
+    app.until("not GitLab", |v| matches!(v.trouble, Some(HubTrouble::Unreachable { .. })));
+    // A branch's name that git could take for something else.
+    w.say("merge_requests?", 200, "[]");
+    w.say("projects/shop%2Fweb/merge_requests/1", 200, &json("opened", "").replace("\"main\"", "\"main:refs/heads/main\""));
+    ask();
+    app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1) && !v.asking);
+    app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
+    app.until("no", |v| matches!(v.trouble, Some(HubTrouble::Failed(_))) && v.getting.is_none());
+    assert!(!w.made().exists());
+    app.runtime.send(Event::Accounts(vec![]));
+    app.until("nobody", |v| v.trouble == Some(HubTrouble::NoAccount));
+}

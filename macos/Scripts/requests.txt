@@ -1,0 +1,142 @@
+# Merge requests: signing in to a GitLab, the list, and one read in a folder
+# of its own. The server is Scripts/gitlab.py.
+open $SHOP
+light light
+# Nobody is signed in: that comes first.
+do openRequest:
+wait
+expect says Such as gitlab.example.com
+shot gitlab-address
+type http://gitlab.example.com
+wait
+expect says Only https will do: with http, anyone on the way could read the token
+key esc
+wait
+expect lines
+# Any page of it will do. There is a page where a token is made.
+do openRequest:
+wait
+type $GITLAB/shop/web
+wait
+expect lines Go On with $HOST/shop/web
+key return
+until lines Create a Token in the Browser…
+shot gitlab-token
+key return
+expect link $GITLAB/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=read_api
+# Tokens that aren't good, and a server that would send it on to another.
+type wrong
+key return
+until says $HOST doesn’t accept this token
+type name-only
+key return
+until says This token can’t read merge requests: it needs the scope read_api
+type sent-on
+key return
+until says $HOST can’t be reached. HTTP 302
+run test ! -e ../leaked
+expect accounts
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+expect palette requests
+expect accounts ann
+light light
+shot requests-light
+light dark
+shot requests
+type taxes
+wait
+expect lines Taxes are rounded once
+key esc
+wait
+expect palette
+# Read in a folder of its own, in a window of its own: this one stays.
+do openRequest:
+wait
+key return
+window 2
+until stage review
+expect title !42 Gift cards pay for an order
+expect files Sources/Billing/GiftCard.swift Sources/Billing/Invoice.swift
+expect path Sources/Billing/GiftCard.swift
+expect from branch
+run test "$(basename "$PWD")" = mr-42
+run test "$(git -C ../../shop branch --show-current)" = discounts
+shot request
+do showRequest:
+expect link $GITLAB/shop/web/-/merge_requests/42
+# The author pushes: the new version comes when it is asked for, and what was
+# read and hasn't changed stays read.
+key return
+wait
+expect read 1
+do getLatest:
+until toast This is the latest version
+run cd ../../author && git switch -q gift-cards && echo "// more" >> Sources/Billing/Invoice.swift && git -c user.name=B -c user.email=b@example.com commit -qam more && git push -q origin HEAD:refs/merge-requests/42/head
+do getLatest:
+until toast This is the latest version now
+wait
+expect read 1
+run grep -q more Sources/Billing/Invoice.swift
+# One that is known by its number alone, and one that isn't there.
+do openRequest:
+wait
+type !41
+wait
+expect lines Taxes are rounded once
+key delete
+type 9
+until says There is no such merge request, or your account can’t see it
+key esc
+wait
+# None of the folders is a copy of its project.
+do openRequest:
+wait
+type parcels
+wait
+key return
+until says None of your folders is a copy of shop/site
+expect lines Choose Its Folder…
+shot request-no-copy
+choose $SHOP
+key return
+until lines Choose Its Folder…
+wait
+key esc
+wait
+# The token isn't good any more.
+run touch ../../expired
+do openRequest:
+until says $HOST doesn’t accept the token
+wait
+expect lines Enter a New Token…
+shot request-denied
+run rm ../../expired
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key esc
+wait
+# The accounts: one more could be added, this one is signed out.
+do showAccounts:
+wait
+expect lines $HOST, Add a GitLab Account…
+light light
+shot accounts
+key return
+wait
+expect lines Enter a New Token…, Sign Out
+key down return
+wait
+expect accounts
+expect lines Add a GitLab Account…
+key esc
+wait
+light dark
+theme pine
+shot request-pine-dark

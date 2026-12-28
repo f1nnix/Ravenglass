@@ -2,7 +2,7 @@
 //! which Swift reads in place.
 
 use ravenglass_app::TreeRow;
-use ravenglass_text::{Hunk, Spans, Text};
+use ravenglass_text::{Block, Hunk, Spans, Text};
 
 fn put(out: &mut Vec<u8>, numbers: &[u32]) {
     for n in numbers {
@@ -58,6 +58,16 @@ pub fn hunks(hunks: &[Hunk]) -> Vec<u8> {
     let mut out = Vec::with_capacity(hunks.len() * 16);
     for h in hunks {
         put(&mut out, &[h.old.start, h.old.end, h.new.start, h.new.end]);
+    }
+    out
+}
+
+/// For each block that can be folded: its first line, the line after its
+/// last, the cells before its first line's text.
+pub fn blocks(blocks: &[Block]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(blocks.len() * 12);
+    for b in blocks {
+        put(&mut out, &[b.head, b.end, b.indent]);
     }
     out
 }

@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-use ravenglass_text::{Doc, Facts, GONE, Hunk, Kind, map_lines};
+use ravenglass_text::{Block, Doc, Facts, GONE, Hunk, Kind, blocks, map_lines};
 
+use crate::hub::Hub;
 use crate::ops::*;
 use crate::points::{self, PointKind, PointRow};
-use crate::saved::{Place, Review, Saved};
+use crate::saved::{Closed, Place, Review, Saved};
 use crate::tree::Tree;
 use crate::view::{PaletteRow, TreeRow};
 use crate::{Event, Nap, Out, PaletteInput, Reply, fuzzy};
@@ -56,6 +57,11 @@ pub enum Toast {
     /// That was the last change; so many files aren't read.
     End { unread: u32 },
     AllRead,
+    /// The merge request is here as it is now; it was, it wasn't.
+    Latest,
+    Moved,
+    /// There is a newer version, but the folder has something of its own.
+    Kept,
 }
 
 /// Where a file is to be opened.
@@ -85,19 +91,35 @@ pub struct Open {
     pub old: BTreeSet<u32>,
     /// Folded places that were opened, by the change after them.
     pub gaps: BTreeSet<u32>,
+    /// Blocks that are folded, by their first lines.
+    pub closed: BTreeSet<u32>,
     want: Want,
     /// The screen is on its way to `current`: until it is said to be
     /// somewhere, that is where the reader is.
     going: bool,
 }
 
+/// What the palette is open for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteKind {
+    Files,
+    Points,
+    Requests,
+}
+
 #[derive(Clone, Debug)]
 pub struct Palette {
-    pub files: bool,
+    pub kind: PaletteKind,
     pub from: Option<PointRow>,
     pub query: String,
     pub rows: Arc<Vec<PaletteRow>>,
     typed: Option<Commit>,
+}
+
+impl Palette {
+    pub(crate) fn new(kind: PaletteKind, from: Option<PointRow>) -> Palette {
+        Palette { kind, from, query: String::new(), rows: Arc::default(), typed: None }
+    }
 }
 
 #[derive(Default)]
@@ -117,6 +139,7 @@ pub struct Model {
     pub rows: Arc<Vec<TreeRow>>,
     pub palette: Option<Palette>,
     pub toast: Option<(u64, Toast)>,
+    pub hub: Hub,
 
     path: String,
     /// What the next listing is of; `range` once it came.
@@ -126,7 +149,7 @@ pub struct Model {
     nothing: Option<(Range, Box<Listing>)>,
     /// Answers with another number are of a folder or a range left behind.
     serial: u64,
-    count: u64,
+    pub(crate) count: u64,
     listing_now: bool,
     list_again: bool,
     queue: VecDeque<Arc<str>>,
@@ -134,9 +157,10 @@ pub struct Model {
     weight: usize,
     folders: BTreeMap<String, bool>,
     places: BTreeMap<String, Place>,
+    closed: BTreeMap<String, Closed>,
     back: Vec<Arc<str>>,
     points: Option<Points>,
-    saved: Saved,
+    pub(crate) saved: Saved,
     last_saved: String,
     nap: bool,
     stale: bool,
@@ -184,7 +208,7 @@ impl Model {
                 }
             }
             Event::Scrolled { doc, seen } => self.scrolled(doc, seen, out),
-            Event::ToggleOld(which) => self.toggle_old(which),
+            Event::ToggleOld(which) => self.toggle_old(which, out),
             Event::ToggleOldAll => {
                 let Some((open, doc)) = self.opened() else { return };
                 let all: BTreeSet<u32> = (0..).zip(&doc.hunks).filter(|(_, h)| !h.old.is_empty()).map(|(i, _)| i).collect();
@@ -201,6 +225,16 @@ impl Model {
                 if let Some(open) = &mut self.open {
                     open.gaps.insert(n);
                 }
+            }
+            Event::ToggleBlock { line, seen } => self.toggle_block(line, seen, out),
+            Event::ToggleBlocks => {
+                let Some((open, doc)) = self.opened() else { return };
+                open.closed = if open.closed.is_empty() { blocks::outline(&doc.new.blocks, &doc.new.text).into_iter().collect() } else { BTreeSet::new() };
+                self.keep_closed(out);
+            }
+            Event::ShowLine(line) => {
+                self.uncover(line);
+                self.keep_closed(out);
             }
             Event::ShowAll(all) => {
                 self.all = all;
@@ -219,6 +253,9 @@ impl Model {
             }
             Event::ReadAndNext => self.read_and_next(out),
             Event::Palette(input) => self.palette(input, out),
+            Event::Accounts(accounts) => self.set_accounts(accounts, out),
+            Event::GetIn(folder) => self.get_in(folder, out),
+            Event::GetLatest => self.get_latest(out),
             Event::Shell(reply) => self.answer(*reply, out),
         }
         if std::mem::take(&mut self.stale) {
@@ -244,11 +281,15 @@ impl Model {
                 self.fill_palette();
             }
             Reply::Resolved { query, commit } => {
-                if let Some(p) = self.palette.as_mut().filter(|p| !p.files && p.query == query) {
+                if let Some(p) = self.palette.as_mut().filter(|p| p.kind == PaletteKind::Points && p.query == query) {
                     p.typed = commit;
                     self.fill_palette();
                 }
             }
+            Reply::Remotes { round, remotes } => self.remotes(round, &remotes, out),
+            Reply::Web { round, address, asked, answer } => self.web(round, address, asked, answer, out),
+            Reply::Placed { round, request, folder, result } => self.placed(round, request, folder, result, out),
+            Reply::Prior { placed, request, text } => self.prior(placed, &request, text.as_deref(), out),
             Reply::Changed => self.list(out),
             Reply::Slept(Nap::Save) => {
                 self.nap = false;
@@ -267,7 +308,7 @@ impl Model {
     fn open_folder(&mut self, path: String, range: Option<Range>, out: &mut Out) {
         self.save(out);
         self.count += 1;
-        *self = Model { phase: Phase::Opening, path: path.clone(), asked: range, serial: self.count, count: self.count, reveal: self.reveal, nap: self.nap, ..Model::default() };
+        *self = Model { phase: Phase::Opening, path: path.clone(), asked: range, serial: self.count, count: self.count, reveal: self.reveal, nap: self.nap, hub: std::mem::take(&mut self.hub), ..Model::default() };
         let serial = self.serial;
         out.git(GitOp::Open { path }, move |o| match o {
             GitOutput::Opened(result) => Some(Reply::Opened { serial, result }),
@@ -338,6 +379,7 @@ impl Model {
             saved: old.saved,
             last_saved: old.last_saved,
             nap: old.nap,
+            hub: old.hub,
             ..Model::default()
         };
         self.propose(out);
@@ -436,16 +478,18 @@ impl Model {
                     self.read = r.read;
                     self.again = r.again.into_iter().collect();
                     self.places = r.places;
+                    self.closed = r.closed;
                     (self.all, self.fold) = (r.all, r.fold);
                     self.open = None;
                     if let Some(path) = r.open.filter(|_| self.phase == Phase::Review) {
-                        self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), want: Want::Left, going: false });
+                        self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), want: Want::Left, going: false });
                     }
                 }
                 None => {
                     self.read.clear();
                     self.again.clear();
                     self.places.clear();
+                    self.closed.clear();
                     self.open = None;
                 }
             }
@@ -553,6 +597,7 @@ impl Model {
             }
             if self.open.as_ref().is_some_and(|o| o.path == path) {
                 self.replace(loaded.doc, file.before, loaded.map);
+                self.keep_closed(out);
             }
         }
         self.pump(out);
@@ -586,6 +631,7 @@ impl Model {
             let line = (from..map.len() as u32).map(|l| map[l as usize]).find(|l| *l != GONE)?;
             Some(doc.hunks.iter().take_while(|h| h.new.start <= line).count() as u32)
         }).collect();
+        open.closed = open.closed.iter().filter_map(|l| map.get(*l as usize).copied()).filter(|l| blocks::beginning(&doc.new.blocks, *l).is_some()).collect();
     }
 
     /// The open file's text came: go to where it was wanted.
@@ -596,6 +642,9 @@ impl Model {
         if doc.new.text.is_empty() && last.is_some() {
             open.old.insert(0);
         }
+        if let Some(closed) = self.closed.get(&*open.path).filter(|c| c.hash == doc.facts.hash) {
+            open.closed = closed.lines.iter().copied().filter(|l| blocks::beginning(&doc.new.blocks, *l).is_some()).collect();
+        }
         let place = self.places.get(&*open.path).filter(|p| open.want == Want::Left && p.line < doc.new.text.len().max(1) as u32);
         let target = match (place, last) {
             (Some(p), _) => {
@@ -605,6 +654,7 @@ impl Model {
             (None, Some(last)) => {
                 let i = if open.want == Want::Last { last } else { 0 };
                 (open.current, open.going) = (Some(i), true);
+                uncover(&mut open.closed, &doc.new.blocks, doc.hunks[i as usize].new.start);
                 Target::Change(i)
             }
             (None, None) => Target::Top,
@@ -636,9 +686,10 @@ impl Model {
         let change = self.change(&path);
         let doc = change.and_then(|_| self.files.get(&path)?.doc.clone());
         let arrived = doc.is_some();
-        self.open = Some(Open { path: path.clone(), doc, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), want, going: false });
+        self.open = Some(Open { path: path.clone(), doc, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), want, going: false });
         if arrived {
             self.arrive();
+            self.keep_closed(out);
         }
         self.fetch(&path, out);
         self.stale = true;
@@ -669,9 +720,11 @@ impl Model {
             };
             if let Some(i) = next {
                 (open.current, open.going) = (Some(i as u32), true);
+                uncover(&mut open.closed, &doc.new.blocks, hunks[i].new.start);
             }
         }
         if let Some(i) = next {
+            self.keep_closed(out);
             self.reveal = Reveal { serial: self.reveal.serial + 1, target: Target::Change(i as u32) };
         } else if let Some(path) = self.neighbour(forward) {
             self.show(&path, if forward { Want::First } else { Want::Last }, true, out);
@@ -716,16 +769,59 @@ impl Model {
         }
     }
 
-    fn toggle_old(&mut self, which: Option<u32>) {
+    fn toggle_old(&mut self, which: Option<u32>, out: &mut Out) {
         let Some((open, doc)) = self.opened() else { return };
         let Some(i) = which.or(open.current) else { return };
         if doc.new.text.is_empty() || doc.hunks.get(i as usize).is_none_or(|h| h.old.is_empty()) {
             return;
         }
         open.current = Some(i);
-        if !open.old.remove(&i) {
+        // Whether it is shown can be seen only if the change is.
+        let was_hidden = uncover(&mut open.closed, &doc.new.blocks, doc.hunks[i as usize].new.start);
+        if was_hidden || !open.old.remove(&i) {
             open.old.insert(i);
         }
+        self.keep_closed(out);
+    }
+
+    fn toggle_block(&mut self, line: Option<u32>, seen: Seen, out: &mut Out) {
+        let Some((open, doc)) = self.opened() else { return };
+        let all = &doc.new.blocks;
+        let head = line.or_else(|| {
+            // The change that is read says where the reader is, if it is seen.
+            let change = open.current.and_then(|c| doc.hunks.get(c as usize)).filter(|h| open.going || is_seen(h, seen));
+            let lines = change.map_or(seen.top..seen.bottom, |h| h.new.clone());
+            let at = lines.start;
+            // The outermost folded one is the one that is seen.
+            let folded = open.closed.iter().copied().find(|h| blocks::beginning(all, *h).is_some_and(|b| b.head == at || b.hides(at)));
+            folded.or_else(|| blocks::near(all, &doc.new.text, lines).map(|b| b.head))
+        });
+        let Some(head) = head.filter(|h| blocks::beginning(all, *h).is_some()) else { return };
+        if !open.closed.remove(&head) {
+            open.closed.insert(head);
+        }
+        self.keep_closed(out);
+    }
+
+    fn uncover(&mut self, line: u32) {
+        if let Some((open, doc)) = self.opened() {
+            uncover(&mut open.closed, &doc.new.blocks, line);
+        }
+    }
+
+    /// What is folded in the open file is remembered when it is left.
+    fn keep_closed(&mut self, out: &mut Out) {
+        let Some((open, doc)) = self.opened() else { return };
+        let (path, now) = (open.path.to_string(), Closed { hash: doc.facts.hash, lines: open.closed.clone() });
+        if self.closed.get(&path).map_or(now.lines.is_empty(), |c| *c == now) {
+            return;
+        }
+        if now.lines.is_empty() {
+            self.closed.remove(&path);
+        } else {
+            self.closed.insert(path, now);
+        }
+        self.touch(out);
     }
 
     // ----- what was read ----------------------------------------------------------
@@ -757,7 +853,7 @@ impl Model {
         }
     }
 
-    fn say(&mut self, toast: Toast) {
+    pub(crate) fn say(&mut self, toast: Toast) {
         self.count += 1;
         self.toast = Some((self.count, toast));
     }
@@ -773,26 +869,35 @@ impl Model {
     }
 
     fn palette(&mut self, input: PaletteInput, out: &mut Out) {
-        let fresh = |files, from| Palette { files, from, query: String::new(), rows: Arc::default(), typed: None };
+        let fresh = Palette::new;
+        if !matches!(input, PaletteInput::Query(_) | PaletteInput::Choose(_)) {
+            self.hub.close();
+        }
         match input {
-            PaletteInput::Files => self.palette = self.listing.is_some().then(|| fresh(true, None)),
+            PaletteInput::Files => self.palette = self.listing.is_some().then(|| fresh(PaletteKind::Files, None)),
             PaletteInput::Points => {
                 if self.repo.is_some() {
-                    self.palette = Some(fresh(false, None));
+                    self.palette = Some(fresh(PaletteKind::Points, None));
                     self.ask_points(out);
                 }
             }
             PaletteInput::Back => {
                 if let Some(p) = self.palette.as_mut().filter(|p| p.from.is_some()) {
-                    *p = fresh(false, None);
+                    *p = fresh(PaletteKind::Points, None);
                 }
             }
+            PaletteInput::Requests { folders } => self.open_requests(folders, out),
             PaletteInput::Close => self.palette = None,
             PaletteInput::Query(query) => {
                 let Some(p) = &mut self.palette else { return };
                 p.typed = None;
+                if p.kind == PaletteKind::Requests {
+                    p.query = query.clone();
+                    self.typed_request(&query, out);
+                    return self.fill_palette();
+                }
                 // A revision that is in no list: a short id, `HEAD~3`.
-                if !p.files && query.trim().len() >= 4 {
+                if p.kind == PaletteKind::Points && query.trim().len() >= 4 {
                     let (rev, asked) = (query.trim().to_string(), query.clone());
                     out.git(GitOp::Resolve { rev }, move |o| match o {
                         GitOutput::Resolved(commit) => Some(Reply::Resolved { query: asked, commit }),
@@ -808,8 +913,9 @@ impl Model {
                         self.palette = None;
                         return self.update(Event::Select(path.to_string()), out);
                     }
+                    PaletteRow::Request(row) => self.get_request(row.request, None, out),
                     PaletteRow::Point(to) => match self.palette.take().and_then(|p| p.from) {
-                        None => self.palette = Some(fresh(false, Some(to))),
+                        None => self.palette = Some(fresh(PaletteKind::Points, Some(to))),
                         Some(from) if to.kind == PointKind::Folder => {
                             return self.open_folder(to.detail, Some(Range::new(from.point, Point::Now)), out);
                         }
@@ -821,9 +927,17 @@ impl Model {
         self.fill_palette();
     }
 
-    fn fill_palette(&mut self) {
+    pub(crate) fn fill_palette(&mut self) {
+        let Some((kind, query)) = self.palette.as_ref().map(|p| (p.kind, p.query.clone())) else { return };
+        if kind == PaletteKind::Requests {
+            let rows = Arc::new(self.request_rows(&query));
+            if let Some(p) = &mut self.palette {
+                p.rows = rows;
+            }
+            return;
+        }
         let Some(p) = &mut self.palette else { return };
-        let rows: Vec<PaletteRow> = if p.files {
+        let rows: Vec<PaletteRow> = if kind == PaletteKind::Files {
             let Some(listing) = &self.listing else { return };
             let file = |path: &Arc<str>| PaletteRow::File { path: path.clone(), changed: self.files.contains_key(path) };
             if p.query.trim().is_empty() {
@@ -844,7 +958,7 @@ impl Model {
     // ----- keeping --------------------------------------------------------------------
 
     /// Something worth keeping changed: write it down in a moment.
-    fn touch(&mut self, out: &mut Out) {
+    pub(crate) fn touch(&mut self, out: &mut Out) {
         if !self.nap && self.phase == Phase::Review {
             self.nap = true;
             out.sleep(500, Nap::Save);
@@ -861,6 +975,7 @@ impl Model {
             again: self.again.iter().cloned().collect(),
             open: self.open.as_ref().map(|o| o.path.to_string()),
             places: self.places.iter().filter(|(p, _)| known(p)).map(|(p, at)| (p.clone(), *at)).collect(),
+            closed: self.closed.iter().filter(|(p, _)| known(p)).map(|(p, c)| (p.clone(), c.clone())).collect(),
             all: self.all,
             fold: self.fold,
         });
@@ -923,6 +1038,13 @@ impl Model {
 
 fn is_seen(h: &Hunk, seen: Seen) -> bool {
     h.new.start <= seen.bottom && h.new.end.max(h.new.start + 1) > seen.top
+}
+
+/// Unfolds every block that hides `line`; says whether there was one.
+fn uncover(closed: &mut BTreeSet<u32>, blocks: &[Block], line: u32) -> bool {
+    let before = closed.len();
+    closed.retain(|h| !blocks::beginning(blocks, *h).is_some_and(|b| b.hides(line)));
+    closed.len() != before
 }
 
 /// The change that hunk `h` of an earlier text is in `doc`.

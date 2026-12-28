@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::blocks::{Block, blocks};
 use crate::diff::{self, Hunk};
 use crate::highlight::{HighlightState, TokenKind, highlight_line_utf16};
 use crate::languages::language;
@@ -39,6 +40,7 @@ pub struct Side {
     pub colours: Spans,
     /// The words that differ from the other side.
     pub words: Spans,
+    pub blocks: Vec<Block>,
 }
 
 /// What the list says of a file, and how a later version is told from it.
@@ -141,7 +143,7 @@ impl Doc {
 
     /// Roughly how much memory it takes.
     pub fn weight(&self) -> usize {
-        let side = |s: &Side| s.text.as_str().len() + (s.text.len() + s.colours.items.len() + s.words.items.len()) * 12 + s.colours.firsts.len() * 4;
+        let side = |s: &Side| s.text.as_str().len() + (s.text.len() + s.colours.items.len() + s.words.items.len()) * 12 + (s.colours.firsts.len() + s.blocks.len() * 3) * 4;
         side(&self.old) + side(&self.new)
     }
 }
@@ -163,8 +165,8 @@ fn decode(bytes: &[u8]) -> Option<String> {
 }
 
 fn side(path: &str, text: Text) -> Side {
-    let colours = colours(path, &text);
-    Side { text, colours, words: Spans::default() }
+    let (colours, blocks) = (colours(path, &text), blocks(&text));
+    Side { text, colours, words: Spans::default(), blocks }
 }
 
 fn colours(path: &str, text: &Text) -> Spans {

@@ -6,12 +6,14 @@
 //! Places inside a line are UTF-16 code units (`NSString`'s), places of
 //! lines in the text are UTF-8 bytes.
 
+pub mod blocks;
 pub mod diff;
 pub mod doc;
 pub mod highlight;
 mod languages;
 pub mod lines;
 
+pub use blocks::Block;
 pub use diff::{GONE, Hunk, map_lines};
 pub use doc::{Doc, Facts, Kind, Note, Side, content_hash};
 pub use lines::{Line, Span, Spans, Text};

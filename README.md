@@ -19,10 +19,12 @@ Open a repository and agree to what it proposes: everything since the branch lef
 
 - **Whole files.** The changes are marked in the file, not cut out of it. `F` leaves only the changes, and `F` again brings the file back at the same place.
 - **Old code in place.** `O` opens what was there before, for one change.
+- **Blocks.** Thin lines show how deep the code is. `Z` folds the function you are in, `⇧Z` all of them; the count that is left says how many changes are inside.
 - **It keeps up.** While the agent writes, the list and the file change by themselves, and the line you read stays where it is. A file that changes after you have read it has to be read again.
 - **It remembers.** Close it and open it again: the same review, the same place.
 - **From what to what.** `⌘R` asks one question: the whole branch, what isn't committed, the last commits, or any two points.
-- **It only reads.** Nothing in the repository is ever written.
+- **Merge requests.** `⇧⌘M` lists those of your GitLab, your own server or gitlab.com: the ones that wait for your review first. The one you choose opens in a folder of its own, a worktree beside your repository, and is read like everything else. What you were doing stays as it was.
+- **It only reads.** Nothing in your files, branches and commits is ever written. The one thing it adds is what you asked for: the commits of a merge request, and its worktree.
 
 <p align="center">
   <picture>
@@ -41,13 +43,23 @@ Open a repository and agree to what it proposes: everything since the branch lef
 | `↩` | Read; on to the next one that isn't |
 | `R` | Read, or not |
 | `O`, `⇧O` | The old code of this change, of all |
+| `Z`, `⇧Z` | Fold the block, or all of them; again to unfold |
 | `F` | Only the changes, or whole files |
 | `A` | All files, or only the changed ones |
 | `⌘R` | From what to what |
+| `⇧⌘M` | Open a merge request |
 | `⌘P` | A file or a command |
 | `⌘F` | Find in the file |
 
 The keys work in any keyboard layout.
+
+## 🦊 GitLab
+
+The first `⇧⌘M` asks for the address of your GitLab and an access token with the scope `read_api`; it opens the page where one is made. The token is kept in the Keychain and sent only to that server, over https. **GitLab Accounts…** in the menu adds another server or signs out.
+
+The list has what is open in the project of the folder you are in, what you are asked to review, and what is yours. A pasted link works too, also for a request that is already merged. Ravenglass finds your copy of the project among the folders you have opened and those beside them, fetches with your own Git settings, and puts the request into `<your folder>.worktrees/mr-<number>`. **Get the Latest Version** in the Review menu brings what was pushed since; what you have read and hasn't changed stays read. It doesn't touch a worktree where you changed something.
+
+A worktree you don't need any more goes with `git worktree remove`.
 
 ## 📦 Install
 

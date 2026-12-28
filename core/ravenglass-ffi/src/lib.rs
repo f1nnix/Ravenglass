@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
-use ravenglass_app::{PaletteRow, TreeRow};
+use ravenglass_app::{PaletteRow, TreeRow, WebAnswer, WebOp};
 use ravenglass_runtime::{Runtime, Ui};
 
 use crate::document::Document;
@@ -34,6 +34,19 @@ pub trait CoreHost: Send + Sync {
     /// Take a new snapshot. Called on the core's thread: hop to the main one
     /// and return. The next call comes only after `snapshot()`.
     fn changed(&self);
+
+    /// Asks GitLab for `<address>/api/v4/<path>` with the token of the
+    /// account there, and waits for the answer. Called on a thread of its
+    /// own. The token stays on the shell's side.
+    fn web(&self, address: String, path: String) -> WebReply;
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct WebReply {
+    /// 0: there was no answer, `trouble` says why.
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub trouble: Option<String>,
 }
 
 struct HostUi {
@@ -46,6 +59,11 @@ impl Ui for HostUi {
         if !self.pending.swap(true, Ordering::AcqRel) {
             self.host.changed();
         }
+    }
+
+    fn web(&self, op: &WebOp) -> WebAnswer {
+        let r = self.host.web(op.address.clone(), op.path.clone());
+        WebAnswer { status: r.status, body: r.body, trouble: r.trouble }
     }
 }
 

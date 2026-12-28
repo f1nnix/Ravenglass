@@ -1,6 +1,6 @@
 //! What the user did.
 
-use ravenglass_app::{Event, PaletteInput, Seen};
+use ravenglass_app::{Account, Event, PaletteInput, Seen};
 
 /// What of the open file is on the screen: lines, and how much of the first
 /// one is hidden, in points.
@@ -26,16 +26,30 @@ pub enum Input {
     ToggleOldAll,
     SetFold { fold: bool },
     OpenGap { change: u32 },
+    ToggleBlock { line: Option<u32>, sight: Sight },
+    ToggleBlocks,
+    ShowLine { line: u32 },
     ShowAll { all: bool },
     ToggleFolder { path: String },
     SetRead { path: String, read: bool },
     ReadAndNext,
     PaletteFiles,
     PalettePoints,
+    PaletteRequests { folders: Vec<String> },
     PaletteQuery { text: String },
     PaletteChoose { row: u32 },
     PaletteBack,
     PaletteClose,
+    Accounts { accounts: Vec<AccountItem> },
+    GetIn { folder: String },
+    GetLatest,
+}
+
+/// An account at GitLab, without its token.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct AccountItem {
+    pub address: String,
+    pub user: String,
 }
 
 impl From<Sight> for Seen {
@@ -60,16 +74,23 @@ impl From<Input> for Event {
             I::ToggleOldAll => Event::ToggleOldAll,
             I::SetFold { fold } => Event::SetFold(fold),
             I::OpenGap { change } => Event::OpenGap(change),
+            I::ToggleBlock { line, sight } => Event::ToggleBlock { line, seen: sight.into() },
+            I::ToggleBlocks => Event::ToggleBlocks,
+            I::ShowLine { line } => Event::ShowLine(line),
             I::ShowAll { all } => Event::ShowAll(all),
             I::ToggleFolder { path } => Event::ToggleFolder(path),
             I::SetRead { path, read } => Event::SetRead { path, read },
             I::ReadAndNext => Event::ReadAndNext,
             I::PaletteFiles => Event::Palette(PaletteInput::Files),
             I::PalettePoints => Event::Palette(PaletteInput::Points),
+            I::PaletteRequests { folders } => Event::Palette(PaletteInput::Requests { folders }),
             I::PaletteQuery { text } => Event::Palette(PaletteInput::Query(text)),
             I::PaletteChoose { row } => Event::Palette(PaletteInput::Choose(row)),
             I::PaletteBack => Event::Palette(PaletteInput::Back),
             I::PaletteClose => Event::Palette(PaletteInput::Close),
+            I::Accounts { accounts } => Event::Accounts(accounts.into_iter().map(|a| Account { address: a.address, user: a.user }).collect()),
+            I::GetIn { folder } => Event::GetIn(folder),
+            I::GetLatest => Event::GetLatest,
         }
     }
 }

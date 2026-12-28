@@ -1,0 +1,30 @@
+# Signing in and opening a merge request by the pointer alone.
+open /nowhere
+press Open a Merge Request…
+wait
+type $GITLAB
+wait
+click 500 177
+until lines Create a Token in the Browser…
+wait
+# A step back, by the address of the server.
+press $HOST
+until says Such as gitlab.example.com
+type $GITLAB
+wait
+click 500 177
+until lines Create a Token in the Browser…
+type test-token
+wait
+click 500 236
+until lines Gift cards pay for an order, A page for the lost parcels
+wait
+choose $SHOP
+click 500 178
+until lines Choose Its Folder…
+wait
+click 500 221
+until stage review
+expect title !42 Gift cards pay for an order
+wait
+buttons

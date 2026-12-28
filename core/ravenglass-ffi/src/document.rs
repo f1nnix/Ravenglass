@@ -78,6 +78,11 @@ impl Document {
         packed::hunks(&self.0.hunks)
     }
 
+    /// [`packed::blocks`]
+    pub fn blocks(&self, old: bool) -> Vec<u8> {
+        packed::blocks(&self.side(old).blocks)
+    }
+
     /// The line that says where a line is: its function, class, heading.
     pub fn scope(&self, line: u32) -> Option<u32> {
         self.0.new.text.scope(line as usize).map(|l| l as u32)

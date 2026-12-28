@@ -25,7 +25,7 @@ final class Layout {
     }
 
     /// The lines of a change that stand together.
-    struct Block {
+    struct Run {
         var kind: RowKey.Kind
         var change: Int
         var top, rows: Int
@@ -40,62 +40,83 @@ final class Layout {
     let doc: Doc
     let width: Int
     private(set) var items: [Item] = []
-    private(set) var blocks: [Block] = []
+    private(set) var runs: [Run] = []
     /// Changes that only took lines away, and where.
     private(set) var cuts: [(change: Int, top: Int)] = []
     /// Folded lines by the change after them.
     private(set) var gaps: [Int: Range<Int>] = [:]
+    /// Lines of folded blocks by the line the block begins with, which is
+    /// seen. A block whose first line isn't seen isn't folded.
+    private(set) var shut: [Int: Range<Int>] = [:]
     private(set) var rows = 0
     private var newItem: [Int32]
     private var oldItem: [Int: Int32] = [:]
+    /// Lines in folded blocks; empty if there are none.
+    private var isHidden: [Bool] = []
     let shapes: Shapes
 
-    init(doc: Doc, width: Int, fold: Bool, old: Set<Int>, open: Set<Int>, shapes: Shapes) {
+    init(doc: Doc, width: Int, fold: Bool, old: Set<Int>, open: Set<Int>, closed: Set<Int>, shapes: Shapes) {
         (self.doc, self.width, self.shapes) = (doc, width, shapes)
         let count = doc.new.count, changes = doc.changes
         newItem = [Int32](repeating: -1, count: count)
         items.reserveCapacity(count + 16)
         let folds = fold && !changes.isEmpty && !doc.isGone
+        /// The lines between two changes that are too far from both.
+        let far = { (i: Int) -> Range<Int>? in
+            let from = i == 0 ? 0 : changes[i - 1].new.upperBound + Layout.context, to = i == changes.count ? count : changes[i].new.lowerBound - Layout.context
+            return folds && to - from >= Layout.least ? from..<to : nil
+        }
+        if !closed.isEmpty { hide(closed, but: (0...changes.count).filter { !open.contains($0) }.compactMap(far)) }
         var line = 0
         for i in 0...changes.count {
             let next = i < changes.count ? changes[i].new.lowerBound : count
-            // The lines between two changes.
-            let from = i == 0 ? 0 : line + Layout.context, to = i == changes.count ? count : next - Layout.context
-            if folds, to - from >= Layout.least {
-                add(line..<from, -1)
+            if let far = far(i) {
+                add(line..<far.lowerBound, -1)
                 if open.contains(i) {
-                    add(from..<to, -1)
-                } else {
-                    gaps[i] = from..<to
+                    add(far, -1)
+                } else if let first = far.first(where: { !isShut($0) }) {
+                    gaps[i] = first..<far.upperBound
                     push(.gap, i, -1, 2)
                 }
-                add(to..<next, -1)
+                add(far.upperBound..<next, -1)
             } else {
                 add(line..<next, -1)
             }
             guard i < changes.count else { break }
             let c = changes[i]
-            if !c.old.isEmpty, old.contains(i) || doc.isGone {
+            // What was there before stands over the change, and is folded with it.
+            if isShut(c.new.lowerBound) {
+            } else if !c.old.isEmpty, old.contains(i) || doc.isGone {
                 let top = rows
                 for l in c.old {
                     oldItem[l] = Int32(items.count)
                     push(.old, l, i, shapes.rows(doc.old, true, l, width))
                 }
-                blocks.append(Block(kind: .old, change: i, top: top, rows: rows - top, first: c.old.lowerBound))
+                runs.append(Run(kind: .old, change: i, top: top, rows: rows - top, first: c.old.lowerBound))
             } else if c.new.isEmpty {
                 cuts.append((i, rows))
             }
-            if !c.new.isEmpty {
-                let top = rows
-                add(c.new, i)
-                blocks.append(Block(kind: .new, change: i, top: top, rows: rows - top, first: c.new.lowerBound))
-            }
+            let top = rows
+            add(c.new, i)
+            if rows > top { runs.append(Run(kind: .new, change: i, top: top, rows: rows - top, first: c.new.lowerBound)) }
             line = c.new.upperBound
         }
     }
 
+    private func isShut(_ line: Int) -> Bool { line < isHidden.count && isHidden[line] }
+
+    /// Folds these blocks, except those that begin in the folded places.
+    private func hide(_ closed: Set<Int>, but gaps: [Range<Int>]) {
+        isHidden = [Bool](repeating: false, count: doc.new.count)
+        for head in closed.sorted() where !isShut(head) && !gaps.contains(where: { $0.contains(head) }) {
+            guard let b = doc.new.blocks.beginning(head) else { continue }
+            shut[head] = head + 1..<b.end
+            for l in head + 1..<b.end { isHidden[l] = true }
+        }
+    }
+
     private func add(_ lines: Range<Int>, _ change: Int) {
-        for l in lines {
+        for l in lines where !isShut(l) {
             newItem[l] = Int32(items.count)
             push(.new, l, change, shapes.rows(doc.new, false, l, width))
         }
@@ -138,7 +159,7 @@ final class Layout {
 
     /// The first row of a change and the one after its last.
     func extent(of change: Int) -> Range<Int>? {
-        let own = blocks.filter { $0.change == change }
+        let own = runs.filter { $0.change == change }
         if let a = own.first, let b = own.last { return a.top..<b.top + b.rows }
         return cuts.first { $0.change == change }.map { $0.top..<$0.top }
     }
@@ -156,6 +177,9 @@ final class Layout {
 
     /// The gap a line is folded in.
     func gap(with line: Int) -> Int? { gaps.first { $0.value.contains(line) }?.key }
+
+    /// The beginning of the folded block a line is in.
+    func block(with line: Int) -> Int? { isShut(line) ? shut.first { $0.value.contains(line) }?.key : nil }
 }
 
 /// Lines that were shaped, for one width.

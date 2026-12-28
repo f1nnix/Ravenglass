@@ -3,6 +3,7 @@
 
 import AppKit
 import Islands
+import RavenglassRust
 
 struct Look {
     let theme: Island.Theme
@@ -113,6 +114,12 @@ extension Island.Text {
     static var recent: [String] {
         get { get("recent") ?? [] }
         set { set("recent", Array(newValue.prefix(12))) }
+    }
+
+    /// At GitLab. Their tokens are in the Keychain.
+    static var accounts: [AccountItem] {
+        get { (get("accounts") as [[String: String]]? ?? []).compactMap { a in a["address"].flatMap { address in a["user"].map { AccountItem(address: address, user: $0) } } } }
+        set { set("accounts", newValue.map { ["address": $0.address, "user": $0.user] }) }
     }
 
     /// Folders with a window when the program ended.

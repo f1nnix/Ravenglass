@@ -7,6 +7,7 @@
 pub mod blobs;
 pub mod git;
 mod list;
+mod place;
 mod range;
 mod store;
 mod watch;
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crux_core::{Core, Request};
 use parking_lot::Mutex;
-use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, Points, Ravenglass, StoreOp, TimeOp, ViewModel, WatchOp};
+use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, PlaceError, Points, Ravenglass, StoreOp, TimeOp, ViewModel, WatchOp, WebAnswer, WebOp};
 
 use crate::git::Git;
 use crate::store::Store;
@@ -30,6 +31,11 @@ use crate::watch::Watching;
 /// the interface's and return.
 pub trait Ui: Send + Sync + 'static {
     fn render(&self);
+
+    /// Asks GitLab, and waits for the answer. Called on a thread of its own.
+    fn web(&self, op: &WebOp) -> WebAnswer {
+        WebAnswer { trouble: Some(format!("nobody asks {}", op.address)), ..WebAnswer::default() }
+    }
 }
 
 type Task = Box<dyn FnOnce(&mut Rt) + Send>;
@@ -186,6 +192,17 @@ impl Rt {
                         self.carry_out(more);
                     }
                 }
+                Effect::Web(mut request) => {
+                    let (ui, inbox) = (self.ui.clone(), self.inbox.clone());
+                    // It may wait long for the network: not on a worker.
+                    spawn("ravenglass-web", libc::qos_class_t::QOS_CLASS_USER_INITIATED, move || {
+                        let answer = ui.web(&request.operation);
+                        let _ = inbox.send(Msg::Task(Box::new(move |rt| {
+                            let effects = rt.core.resolve(&mut request, answer).unwrap_or_default();
+                            rt.carry_out(effects);
+                        })));
+                    });
+                }
                 Effect::Time(request) => {
                     let at = Instant::now() + Duration::from_millis(request.operation.ms);
                     self.sleeping.push((at, request));
@@ -198,7 +215,8 @@ impl Rt {
         let git = self.git.clone();
         let inbox = self.inbox.clone();
         let op = request.operation.clone();
-        let _ = self.jobs.send(Box::new(move || {
+        let waits = matches!(op, GitOp::Place { .. });
+        let job: Job = Box::new(move || {
             let (out, opened) = catch_unwind(AssertUnwindSafe(|| perform(op.clone(), git))).unwrap_or_else(|_| (failed(&op), None));
             let _ = inbox.send(Msg::Task(Box::new(move |rt| {
                 if opened.is_some() {
@@ -208,7 +226,12 @@ impl Rt {
                 let effects = rt.core.resolve(&mut request, out).unwrap_or_default();
                 rt.carry_out(effects);
             })));
-        }));
+        });
+        if waits {
+            spawn("ravenglass-place", libc::qos_class_t::QOS_CLASS_USER_INITIATED, job);
+        } else {
+            let _ = self.jobs.send(job);
+        }
     }
 
     /// The folder changed.
@@ -227,14 +250,19 @@ fn perform(op: GitOp, git: Option<Arc<Git>>) -> (GitOutput, Option<Arc<Git>>) {
             Err(e) => (GitOutput::Opened(Err(e)), None),
         };
     }
+    // It looks for its repository by itself.
+    if let GitOp::Place { request, folders, beside } = &op {
+        return (GitOutput::Placed(place::place(request, folders, *beside)), None);
+    }
     let Some(git) = git else { return (failed(&op), None) };
     let out = match op {
-        GitOp::Open { .. } => failed(&op),
+        GitOp::Open { .. } | GitOp::Place { .. } => failed(&op),
         GitOp::Repo => GitOutput::Repo(git.repo()),
         GitOp::List { range } => GitOutput::Listed(git.list(&range).map(Box::new)),
         GitOp::Load { file } => GitOutput::Loaded(Box::new(git.load(&file))),
         GitOp::Points => GitOutput::Points(git.points()),
         GitOp::Resolve { rev } => GitOutput::Resolved(git.commit(&rev)),
+        GitOp::Remotes => GitOutput::Remotes(git.remotes()),
     };
     (out, None)
 }
@@ -248,5 +276,7 @@ fn failed(op: &GitOp) -> GitOutput {
         GitOp::Load { .. } => GitOutput::Loaded(Box::new(ravenglass_app::Loaded { doc: Arc::new(ravenglass_text::Doc::missing(why)), map: None })),
         GitOp::Points => GitOutput::Points(Points::default()),
         GitOp::Resolve { .. } => GitOutput::Resolved(None),
+        GitOp::Remotes => GitOutput::Remotes(vec![]),
+        GitOp::Place { .. } => GitOutput::Placed(Err(PlaceError::Failed(why))),
     }
 }

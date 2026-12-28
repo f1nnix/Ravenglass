@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use ravenglass_text::Doc;
 
-use crate::model::{Model, Phase, Reveal, Toast};
+use crate::hub::HubTrouble;
+use crate::model::{Model, PaletteKind, Phase, Reveal, Toast};
 use crate::ops::{Commit, ListError, Range, Repo, Status};
 use crate::points::PointRow;
+use crate::requests::{Request, RequestRow};
 
 #[derive(Clone, Debug, Default)]
 pub struct ViewModel {
@@ -36,6 +38,15 @@ pub struct ViewModel {
     pub fold: bool,
 
     pub palette: Option<PaletteView>,
+    /// The merge request the folder was made for.
+    pub request: Option<Request>,
+    /// The one that is being brought here.
+    pub getting: Option<Arc<Request>>,
+    pub trouble: Option<HubTrouble>,
+    /// GitLab hasn't answered everything yet.
+    pub asking: bool,
+    /// Open this folder, when the number changes.
+    pub placed: Option<(u64, String)>,
     pub toast: Option<(u64, Toast)>,
 }
 
@@ -67,6 +78,7 @@ pub struct OpenView {
     pub current: Option<u32>,
     pub old: BTreeSet<u32>,
     pub gaps: BTreeSet<u32>,
+    pub closed: BTreeSet<u32>,
     pub read: bool,
     pub again: bool,
     /// Its number among the changed files, from 1; 0: it didn't change.
@@ -75,7 +87,7 @@ pub struct OpenView {
 
 #[derive(Clone, Debug)]
 pub struct PaletteView {
-    pub files: bool,
+    pub kind: PaletteKind,
     /// The first point, once it is chosen.
     pub from: Option<PointRow>,
     pub query: String,
@@ -86,6 +98,7 @@ pub struct PaletteView {
 pub enum PaletteRow {
     File { path: Arc<str>, changed: bool },
     Point(PointRow),
+    Request(RequestRow),
 }
 
 pub fn view(m: &Model) -> ViewModel {
@@ -119,6 +132,7 @@ pub fn view(m: &Model) -> ViewModel {
                 current: o.current,
                 old: o.old.clone(),
                 gaps: o.gaps.clone(),
+                closed: o.closed.clone(),
                 read: m.read.contains_key(&*o.path),
                 again: m.again.contains(&*o.path),
                 position: m.position(),
@@ -126,7 +140,12 @@ pub fn view(m: &Model) -> ViewModel {
         }),
         reveal: m.reveal,
         fold: m.fold,
-        palette: m.palette.as_ref().map(|p| PaletteView { files: p.files, from: p.from.clone(), query: p.query.clone(), rows: p.rows.clone() }),
+        palette: m.palette.as_ref().map(|p| PaletteView { kind: p.kind, from: p.from.clone(), query: p.query.clone(), rows: p.rows.clone() }),
+        request: m.saved.request.clone(),
+        getting: m.hub.getting.clone(),
+        trouble: m.hub.trouble.clone(),
+        asking: m.hub.is_busy(),
+        placed: m.hub.placed.clone(),
         toast: m.toast,
     }
 }

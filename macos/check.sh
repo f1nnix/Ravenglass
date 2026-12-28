@@ -3,6 +3,7 @@
 # invented content, and says what went wrong:
 #   macos/check.sh             all of them, side by side
 #   macos/check.sh still       one
+# A script with $GITLAB in it gets a server of its own, Scripts/gitlab.py.
 # Pictures go to macos/build/shots.
 set -eu
 cd "$(dirname "$0")"
@@ -16,8 +17,19 @@ python3 Resources/texts.py
 for name in "$@"; do
   (
     Scripts/shop.sh "$work/$name/shop" > /dev/null
-    sed "s|\$SHOP|$work/$name/shop|" "Scripts/$name.txt" > "$work/$name/script"
+    server=
+    if grep -q '\$GITLAB' "Scripts/$name.txt"; then
+      python3 Scripts/gitlab.py "$work/$name" > "$work/$name/server" 2>&1 &
+      server=$!
+      for _ in $(seq 100); do [ -s "$work/$name/address" ] && break; sleep 0.1; done
+      if [ ! -s "$work/$name/address" ]; then
+        { echo "$name: the server didn't start"; cat "$work/$name/server"; } > "$work/$name.said"
+        kill "$server"; exit 1
+      fi
+    fi
+    sed "s|\$SHOP|$work/$name/shop|; s|\$GITLAB|$(cat "$work/$name/address" 2>/dev/null || true)|; s|\$HOST|$(sed 's,.*//,,' "$work/$name/address" 2>/dev/null || true)|" "Scripts/$name.txt" > "$work/$name/script"
     RAVENGLASS_SCRIPT="$work/$name/script" RAVENGLASS_SUPPORT="$work/$name/support" RAVENGLASS_SHOTS="$shots" "$app" ${ARGS:-} > "$work/$name/out" 2>&1 && ok=0 || ok=$?
+    [ -z "$server" ] || { kill "$server"; wait "$server" 2> /dev/null || true; }
     { echo "$name:"; cat "$work/$name/out"; } > "$work/$name.said"
     exit $ok
   ) &

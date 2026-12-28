@@ -27,6 +27,9 @@ struct Shell {
     hold: bool,
     held: Vec<Request<GitOp>>,
     listed: Vec<Range>,
+    /// Questions to GitLab, and a request that is being brought here.
+    asked: Vec<Request<WebOp>>,
+    placing: Vec<Request<GitOp>>,
 }
 
 fn files(list: &[(&'static str, &str)]) -> Files {
@@ -39,7 +42,7 @@ fn id(text: &str) -> String {
 
 impl Shell {
     fn new(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
-        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![] }
+        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![] }
     }
 
     fn opened(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
@@ -64,7 +67,9 @@ impl Shell {
             match e {
                 Effect::Render(_) => {}
                 Effect::Git(r) if self.hold && matches!(r.operation, GitOp::Load { .. }) => self.held.push(r),
+                Effect::Git(r) if matches!(r.operation, GitOp::Place { .. }) => self.placing.push(r),
                 Effect::Git(r) => self.git(r),
+                Effect::Web(r) => self.asked.push(r),
                 Effect::Watch(r) => self.watch = Some(r),
                 Effect::Time(r) => self.sleeping.push(r),
                 Effect::Store(mut r) => match r.operation.clone() {
@@ -108,6 +113,8 @@ impl Shell {
             }
             GitOp::Points => GitOutput::Points(Points { main: Some("main".into()), commits: vec![Commit { id: "h1".into(), subject: "one".into(), ..Commit::default() }], own: 1, ..Points::default() }),
             GitOp::Resolve { .. } => GitOutput::Resolved(None),
+            GitOp::Remotes => GitOutput::Remotes(vec![Remote { name: "origin".into(), url: "git@g.test:shop/web.git".into() }]),
+            GitOp::Place { .. } => unreachable!(),
         };
         let more = self.core.resolve(&mut r, out).unwrap();
         self.run(more);
@@ -162,6 +169,25 @@ impl Shell {
         for r in std::mem::take(&mut self.held) {
             self.git(r);
         }
+    }
+
+    /// GitLab answers the first question that has this in it.
+    fn answer(&mut self, what: &str, status: u16, body: &str) {
+        let i = self.asked.iter().position(|r| r.operation.path.contains(what)).unwrap_or_else(|| panic!("nobody asked {what}"));
+        let mut r = self.asked.remove(i);
+        let more = self.core.resolve(&mut r, WebAnswer { status, body: body.into(), trouble: None }).unwrap();
+        self.run(more);
+    }
+
+    fn placed(&mut self, result: Result<Placed, PlaceError>) {
+        let mut r = self.placing.remove(0);
+        let more = self.core.resolve(&mut r, GitOutput::Placed(result)).unwrap();
+        self.run(more);
+    }
+
+    /// The numbers of the requests in the list.
+    fn requests(&self) -> Vec<u64> {
+        self.view().palette.map(|p| p.rows.iter().map(|r| match r { view::PaletteRow::Request(r) => r.request.number, _ => 0 }).collect()).unwrap_or_default()
     }
 
     fn view(&self) -> ViewModel {
@@ -445,4 +471,138 @@ fn steps_faster_than_the_screen_go_one_by_one() {
         s.step(true, 0, 20);
         assert_eq!(s.at().1, Some(i));
     }
+}
+
+/// Four functions of five lines in a class, with these lines written anew.
+fn code(changed: &[u32]) -> String {
+    let line = |i: u32| match i {
+        0 => "class A {".to_string(),
+        21 => "}".into(),
+        _ => match (i - 1) % 5 {
+            0 => format!("    fn f{i}() {{"),
+            4 => "    }".into(),
+            _ if changed.contains(&i) => format!("        new({i});"),
+            _ => format!("        old({i});"),
+        },
+    };
+    (0..22).map(|i| line(i) + "\n").collect()
+}
+
+fn closed(s: &Shell) -> Vec<u32> {
+    s.view().open.unwrap().closed.into_iter().collect()
+}
+
+#[test]
+fn a_block_is_folded_and_a_step_unfolds_what_it_goes_to() {
+    let mut s = Shell::reading(&[("a.rs", &code(&[]))], &[("a.rs", &code(&[2, 13]))]);
+    let all = Seen { top: 0, bottom: 21, shift: 0.0 };
+    // The one with the change that is read, and back.
+    s.send(Event::ToggleBlock { line: None, seen: all });
+    assert_eq!(closed(&s), [1]);
+    s.send(Event::ToggleBlock { line: None, seen: all });
+    assert!(closed(&s).is_empty());
+    // Only the names are left; the next change is never passed by.
+    s.send(Event::ToggleBlocks);
+    assert_eq!(closed(&s), [1, 6, 11, 16]);
+    s.step(true, 0, 21);
+    assert_eq!((s.at().1, closed(&s)), (Some(1), vec![1, 6, 16]));
+    // Old code is asked for in a folded place: the place opens.
+    s.send(Event::ToggleOld(Some(0)));
+    assert_eq!((closed(&s), s.view().open.unwrap().old.len()), (vec![6, 16], 1));
+    s.send(Event::ShowLine(8));
+    s.send(Event::ToggleBlocks);
+    assert!(closed(&s).is_empty());
+    // A new file begins with what is in no block.
+    s.write("a.rs", Some(&format!("// a\n\n{}", code(&[2]))));
+    s.main.insert("a.rs", String::new());
+    s.send(Event::Refresh);
+    s.send(Event::ToggleBlock { line: None, seen: Seen { top: 0, bottom: 23, shift: 0.0 } });
+    assert_eq!(closed(&s), [2]);
+    s.send(Event::ToggleBlocks);
+    // What begins no block can't be folded.
+    s.send(Event::ToggleBlock { line: Some(4), seen: all });
+    assert!(closed(&s).is_empty());
+}
+
+#[test]
+fn folded_blocks_stay_with_their_lines() {
+    let main = [("a.rs", &*code(&[])), ("b.rs", "1\n")];
+    let mut s = Shell::reading(&main, &[("a.rs", &code(&[2])), ("b.rs", "2\n")]);
+    let seen = Seen { top: 0, bottom: 21, shift: 0.0 };
+    s.send(Event::ToggleBlock { line: Some(6), seen });
+    // The agent writes above it.
+    s.write("a.rs", Some(&format!("// a\n// b\n{}", code(&[2]))));
+    assert_eq!(closed(&s), [8]);
+    s.send(Event::Select("b.rs".into()));
+    assert!(closed(&s).is_empty());
+    s.send(Event::Select("a.rs".into()));
+    assert_eq!(closed(&s), [8]);
+    s.send(Event::Quitting);
+    let (kept, disk) = (s.kept.clone(), s.disk.clone());
+    let mut s = Shell::new(&main, &[]);
+    (s.kept, s.disk) = (kept, disk);
+    s.send(Event::Open { path: "/r".into(), range: None });
+    assert_eq!(closed(&s), [8]);
+}
+
+fn request(n: u64) -> String {
+    format!(r#"{{"iid":{n},"title":"t{n}","state":"opened","source_branch":"s","target_branch":"main","web_url":"https://g.test/shop/web/-/merge_requests/{n}","updated_at":"2026-12-0{n}T10:00:00Z"}}"#)
+}
+
+fn with_requests() -> Shell {
+    let mut s = Shell::reading(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    s.send(Event::Accounts(vec![Account { address: "https://g.test".into(), user: "ann".into() }]));
+    s.send(Event::Palette(PaletteInput::Requests { folders: vec!["/other".into()] }));
+    s
+}
+
+#[test]
+fn requests_come_as_they_are_answered_and_stay_till_the_next_answers() {
+    let mut s = with_requests();
+    s.answer("projects/", 200, &format!("[{},{}]", request(1), request(2)));
+    assert_eq!((s.requests(), s.view().asking), (vec![2, 1], true));
+    s.answer("reviewer", 200, &format!("[{}]", request(1)));
+    s.answer("assigned", 500, "");
+    s.answer("created", 200, "[]");
+    assert_eq!((s.requests(), s.view().asking), (vec![1, 2], false));
+    assert!(matches!(s.view().trouble, Some(HubTrouble::Unreachable { .. })));
+    // Opened again: what was here is shown at once, and late answers to
+    // what was asked before aren't taken for new ones.
+    s.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+    assert_eq!((s.requests(), s.view().trouble), (vec![1, 2], None));
+    s.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+    s.answer("reviewer", 401, "");
+    assert_eq!(s.view().trouble, None);
+    // One that isn't in the list is asked for by itself, one that is, isn't.
+    s.asked.clear();
+    s.send(Event::Palette(PaletteInput::Query("!7".into())));
+    s.answer("merge_requests/7", 200, &request(7));
+    assert_eq!(s.requests(), [7]);
+    s.send(Event::Palette(PaletteInput::Query("!8".into())));
+    s.answer("merge_requests/8", 404, "");
+    assert_eq!((s.requests(), s.view().trouble), (vec![], Some(HubTrouble::NoRequest)));
+    s.send(Event::Palette(PaletteInput::Query("t2".into())));
+    assert_eq!((s.requests(), s.view().trouble, s.asked.len()), (vec![2], None, 0));
+}
+
+#[test]
+fn a_request_nobody_waits_for_opens_nothing() {
+    let mut s = with_requests();
+    s.answer("projects/", 200, &format!("[{}]", request(1)));
+    s.send(Event::Palette(PaletteInput::Choose(0)));
+    s.answer("merge_requests/1", 200, &request(1));
+    let GitOp::Place { folders, beside, .. } = &s.placing[0].operation else { panic!() };
+    assert_eq!((folders.clone(), *beside), (vec!["/r".to_string(), "/other".into()], true));
+    s.send(Event::Palette(PaletteInput::Close));
+    let placed = |state| Ok(Placed { root: "/r.worktrees/mr-1".into(), branch: None, target: "refs/remotes/origin/main".into(), state });
+    s.placed(placed(PlacedState::Made));
+    assert_eq!((s.view().placed, s.view().getting), (None, None));
+    // Now somebody does, and the review there begins where the two parted.
+    s.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+    s.send(Event::Palette(PaletteInput::Choose(0)));
+    s.answer("merge_requests/1", 200, &request(1));
+    s.placed(placed(PlacedState::Same));
+    assert_eq!(s.view().placed.map(|p| p.1).as_deref(), Some("/r.worktrees/mr-1"));
+    let kept = saved::Saved::parse("/r.worktrees/mr-1", s.kept.get("/r.worktrees/mr-1").map(String::as_str));
+    assert_eq!((kept.reviews.len(), kept.reviews[0].range.from.clone(), kept.request.map(|r| r.number)), (1, Point::Branch("refs/remotes/origin/main".into()), Some(1)));
 }

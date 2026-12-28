@@ -4,6 +4,14 @@ buttons
 press Open a Repository…
 panel
 expect stage failed
+# A merge request, from the first screen; a click beside it closes it.
+shot first
+press Open a Merge Request…
+wait
+expect says Such as gitlab.example.com
+click 900 700
+wait
+expect lines
 choose $SHOP
 press Open a Repository…
 until stage proposal
@@ -80,9 +88,20 @@ press Show the next match
 press Close
 expect finding false
 # Code is chosen with the pointer.
-drag 400 100 700 100
+drag 404 100 704 100
 wait
 expect selected  orders get a discount, and how much o
+# A block is folded by the arrow beside its line, unfolded by its count.
+point 322 120
+wait
+shot arrows
+click 322 120
+wait
+expect closed 3
+shot shut
+click 510 120
+wait
+expect closed
 # A folder that was open before.
 open /nowhere
 press $SHOP

@@ -58,6 +58,29 @@ enum RangeWords {
         }
     }
 
+    /// A merge request in the palette. What waits for the user has an eye.
+    static func request(_ r: RequestItem, why: RequestWhy, time: Int64) -> (symbol: String, title: String, detail: String, right: String) {
+        let symbol = switch why {
+        case .review: "eye"
+        case .here: "arrow.triangle.pull"
+        case .mine: "person"
+        }
+        let detail = ["!\(r.number)", r.isDraft ? tr("draft") : "", r.project, r.author, why == .review ? tr("your review") : ""]
+        return (symbol, r.title, detail.filter { !$0.isEmpty }.joined(separator: " · "), time > 0 ? Words.ago(time) : "")
+    }
+
+    static func trouble(_ t: HubTrouble) -> String {
+        switch t {
+        case .noAccount: tr("Merge requests need an account at GitLab")
+        case let .denied(address): tr("%@ doesn’t accept the token", GitLab.host(address))
+        case let .unreachable(address, message): tr("%@ can’t be reached. %@", GitLab.host(address), message)
+        case .noRequest: tr("There is no such merge request, or your account can’t see it")
+        case let .noCopy(project): tr("None of your folders is a copy of %@", project)
+        case let .another(folder, project): tr("%@ is not a copy of %@", Words.home(folder), project)
+        case let .failed(message): message.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     static func trouble(_ t: Trouble, _ path: String) -> String {
         switch t {
         case .noGit: tr("Git isn’t installed. Apple’s command line tools have it.")

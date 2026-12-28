@@ -1,4 +1,4 @@
-//! Asking git, so that it never writes.
+//! Asking git, so that it never writes. ([`crate::place`] is what writes.)
 //!
 //! An agent works in the same repository, so every command runs without
 //! optional locks (git would refresh the index), without the file system
@@ -50,7 +50,7 @@ impl Drop for Scratch {
 
 /// The git to use. Apple's `/usr/bin/git` only looks for the real one, which
 /// takes longer than most of our questions, so that one comes last.
-fn program() -> Option<&'static PathBuf> {
+pub(crate) fn program() -> Option<&'static PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
@@ -85,7 +85,7 @@ pub struct Failed(pub String);
 
 pub type Answer<T> = Result<T, Failed>;
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim_end_matches('\n').to_string()
 }
 

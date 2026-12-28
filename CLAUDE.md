@@ -1,15 +1,15 @@
 # CLAUDE.md
 
-Ravenglass is a native Mac app for reading what an agent changed in a git repository. AppKit only, over a Rust core. It reads the repository and never writes to it.
+Ravenglass is a native Mac app for reading what an agent changed in a git repository, or what a GitLab merge request changes. AppKit only, over a Rust core. It reads the repository; the one thing it ever adds is the worktree of a merge request.
 
 ## Where things are
 
 - `core/`: the Rust core, Crux pattern.
-  - `ravenglass-text`: lines, comparing two texts, code colours. Pure functions.
-  - `ravenglass-app`: the state machine: what is open, read, folded, where the reader is. No files, no clock, no git; it asks for them as effects.
-  - `ravenglass-runtime`: carries the effects out: git, files, the watcher, the store.
+  - `ravenglass-text`: lines, comparing two texts, code colours, blocks to fold. Pure functions.
+  - `ravenglass-app`: the state machine: what is open, read, folded, where the reader is. No files, no clock, no git; it asks for them as effects. `requests` knows GitLab's questions and answers, `hub` the way from the list to an open folder.
+  - `ravenglass-runtime`: carries the effects out: git, files, the watcher, the store. `place` puts a merge request into its worktree.
   - `ravenglass-ffi`: the bridge to Swift (UniFFI). The state goes over as a `Snapshot`, a file's text and marks as packed numbers.
-- `macos/Sources/Ravenglass/`: the app. `ReviewWindow` holds the screen together, `CodeView` draws the file, `TreeView` the list, `PaletteView` what floats. `Script` drives it for the checks.
+- `macos/Sources/Ravenglass/`: the app. `ReviewWindow` holds the screen together, `CodeView` draws the file, `TreeView` the list, `PaletteView` what floats. `GitLab` asks the server and keeps the tokens, `AccountSteps` signs in. `Script` drives it for the checks.
 - `macos/Sources/Islands/`: the look's sizes and colours, copied from `../islands` by `macos/sync-islands.sh`. Never edited here.
 - `docs/`: the README's pictures; `docs/pictures.sh` takes them anew from the built app.
 - `icon/`: the icon's source; `icon/make.sh` makes `macos/Resources/Ravenglass.icns`.
@@ -28,7 +28,7 @@ macos/package.sh                                     # both processors → macos
 
 A change in the app isn't done until `macos/check.sh` says `ok` for every script. New behaviour gets a line there; the commands are in `Script.swift`. What can be clicked gets a line in `mouse.txt` too: keys go past everything that may lie over a button. `held code` and `held tree` fail if anything on the screen moved since `hold`. For a change in how things look, look at the pictures in `macos/build/shots`.
 
-A scripted run has to have its own `RAVENGLASS_SUPPORT`, and keeps settings in memory, so it never touches the user's reviews.
+A scripted run has to have its own `RAVENGLASS_SUPPORT`, and keeps settings and tokens in memory, so it never touches the user's reviews or Keychain. A script with `$GITLAB` or `$HOST` in it gets a small GitLab of its own on this Mac, `Scripts/gitlab.py`; its token is `test-token`.
 
 ## Releases
 
@@ -39,10 +39,12 @@ To release: set `version` in `core/Cargo.toml`, build once so that `Cargo.lock` 
 ## Rules
 
 - **The repository is only read.** Git is run without optional locks, and nothing it runs may write. Tests make repositories of their own; a real one is only for `speed.sh`.
+- **One exception:** `place.rs`, when the user opens a merge request or asks for its latest version. It fetches the request and its target branch, adds a worktree beside the repository, and moves that worktree only while it is clean and has no commits of its own. Never a branch, the user's files, their settings, `FETCH_HEAD`; hooks are off, because the code isn't the user's. Nothing else may write.
+- **A token stays in Swift**: in the Keychain, never in the core, on the disk or in a message, and goes only to the server it was given for, over https (http for this Mac alone), not after a redirect.
 - **Nothing jumps.** Folding, old code, all files, a change by the agent, the find strip: the line and the row the reader looks at stay where they are on the screen.
 - The core decides, the shell draws. The shell tells where the reader is (`scrolled`) only when scrolling has settled, and calls `code.flush()` before anything that starts from that place.
 - The main thread only draws. What takes time is done in the core's threads; a list makes the words of the rows that are seen.
-- No git words where plain ones do. No editor, commits, comments, two columns.
+- No git words where plain ones do. No editor, commits, comments, two columns; nothing is written to GitLab.
 - Every text the user sees is `tr("…")`: English in the code, Russian in `Localizable.xcstrings`. `macos/Resources/texts.py` fails if one is missing or not used.
 - Comments say why, in plain words; no comment repeats the code.
 

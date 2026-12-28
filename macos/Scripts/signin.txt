@@ -21,10 +21,11 @@ until lines Gift cards pay for an order, A page for the lost parcels
 wait
 choose $SHOP
 click 500 178
-until lines Choose Its Folder…
+until lines Choose Its Folder…, Fetch the Project
 wait
-click 500 221
+click 500 236
 until stage review
+expect copies $SHOP
 expect title !42 Gift cards pay for an order
 wait
 buttons

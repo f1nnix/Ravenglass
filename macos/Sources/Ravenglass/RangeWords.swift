@@ -75,7 +75,8 @@ enum RangeWords {
         case let .denied(address): tr("%@ doesn’t accept the token", GitLab.host(address))
         case let .unreachable(address, message): tr("%@ can’t be reached. %@", GitLab.host(address), message)
         case .noRequest: tr("There is no such merge request, or your account can’t see it")
-        case let .noCopy(project): tr("None of your folders is a copy of %@", project)
+        case let .noCopy(project, message?): tr("Git couldn’t fetch %@.", project) + "\n" + message
+        case let .noCopy(project, nil): tr("Do you have a copy of %@ on this Mac? The merge request gets a folder of its own beside it.", project)
         case let .another(folder, project): tr("%@ is not a copy of %@", Words.home(folder), project)
         case let .failed(message): message.trimmingCharacters(in: .whitespacesAndNewlines)
         }

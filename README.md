@@ -57,7 +57,7 @@ The keys work in any keyboard layout.
 
 The first `⇧⌘M` asks for the address of your GitLab and an access token with the scope `read_api`; it opens the page where one is made. The token is kept in the Keychain and sent only to that server, over https. **GitLab Accounts…** in the menu adds another server or signs out.
 
-The list has what is open in the project of the folder you are in, what you are asked to review, and what is yours. A pasted link works too, also for a request that is already merged. Ravenglass finds your copy of the project among the folders you have opened and those beside them, fetches with your own Git settings, and puts the request into `<your folder>.worktrees/mr-<number>`. **Get the Latest Version** in the Review menu brings what was pushed since; what you have read and hasn't changed stays read. It doesn't touch a worktree where you changed something.
+The list has what is open in the project of the folder you are in, what you are asked to review, and what is yours. A pasted link works too, also for a request that is already merged. The first request of a project asks whether you have a copy of it on this Mac. If you do, choose its folder: the request goes into `<your folder>.worktrees/mr-<number>`. If you don't, Ravenglass fetches the project into `~/Library/Application Support/Ravenglass/projects` and puts the request there. Either way it uses your own Git settings, and doesn't ask again. A project you have already opened is known without the question. **Get the Latest Version** in the Review menu brings what was pushed since; what you have read and hasn't changed stays read. It doesn't touch a worktree where you changed something.
 
 A worktree you don't need any more goes with `git worktree remove`.
 

@@ -101,6 +101,8 @@ pub enum Event {
     Accounts(Vec<Account>),
     /// This folder is the copy of the project that wasn't found.
     GetIn(String),
+    /// There is none: fetch the project.
+    GetCopy,
     /// The merge request of this folder, as it is now.
     GetLatest,
     Shell(Box<Reply>),

@@ -99,7 +99,7 @@ import RavenglassRust
     /// Where a copy of a project may be.
     var folders: [String] {
         var out: [String] = []
-        for f in windows.compactMap(\.folder) + Settings.recent where !out.contains(f) { out.append(f) }
+        for f in windows.compactMap(\.folder) + Settings.recent + Settings.copies where !out.contains(f) { out.append(f) }
         return out
     }
 

@@ -29,6 +29,13 @@ wait
 key ]
 wait
 key f a
+wait
 shot gone
+light light
+shot all-light
+theme pine
+shot all-pine
+theme facets
+light dark
 size 480 360
 shot small

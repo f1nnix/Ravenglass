@@ -90,6 +90,11 @@ pub fn one(project: &str, number: u64) -> String {
     format!("projects/{}/merge_requests/{number}", escaped(project))
 }
 
+/// The project itself.
+pub fn project(project: &str) -> String {
+    format!("projects/{}", escaped(project))
+}
+
 fn escaped(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -162,6 +167,19 @@ pub fn read_list(body: &[u8], address: &str) -> Option<Vec<Request>> {
 
 pub fn read_one(body: &[u8], address: &str) -> Option<Request> {
     read(serde_json::from_slice(body).ok()?, address)
+}
+
+/// The address of a project for ssh. It goes to git, so it has to be one.
+pub fn read_ssh(body: &[u8], project: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Wire {
+        ssh_url_to_repo: String,
+    }
+    let url = serde_json::from_slice::<Wire>(body).ok()?.ssh_url_to_repo;
+    let place = url.strip_prefix("ssh://").or_else(|| Some(&url).filter(|u| !u.contains("://")).map(String::as_str))?;
+    let host = place.split_once('@').map_or(place, |p| p.1);
+    let is_plain = !place.starts_with('-') && !host.starts_with('-') && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '=');
+    (is_plain && parts(&url)?.1.to_lowercase().ends_with(&project.to_lowercase())).then_some(url)
 }
 
 /// Seconds since 1970 of `2018-09-07T11:16:17.520+02:00`.

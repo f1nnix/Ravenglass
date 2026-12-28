@@ -42,12 +42,16 @@ pub struct ViewModel {
     pub request: Option<Request>,
     /// The one that is being brought here.
     pub getting: Option<Arc<Request>>,
+    /// With its whole project: that takes longer.
+    pub copying: bool,
     pub trouble: Option<HubTrouble>,
     /// GitLab hasn't answered everything yet.
     pub asking: bool,
     /// Open this folder, when the number changes.
     pub placed: Option<(u64, String)>,
     pub toast: Option<(u64, Toast)>,
+    /// Why what was chosen can't be compared.
+    pub refused: Option<ListError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,9 +147,11 @@ pub fn view(m: &Model) -> ViewModel {
         palette: m.palette.as_ref().map(|p| PaletteView { kind: p.kind, from: p.from.clone(), query: p.query.clone(), rows: p.rows.clone() }),
         request: m.saved.request.clone(),
         getting: m.hub.getting.clone(),
+        copying: m.hub.copying,
         trouble: m.hub.trouble.clone(),
         asking: m.hub.is_busy(),
         placed: m.hub.placed.clone(),
         toast: m.toast,
+        refused: m.refused.clone(),
     }
 }

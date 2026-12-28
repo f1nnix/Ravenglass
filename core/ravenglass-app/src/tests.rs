@@ -67,7 +67,7 @@ impl Shell {
             match e {
                 Effect::Render(_) => {}
                 Effect::Git(r) if self.hold && matches!(r.operation, GitOp::Load { .. }) => self.held.push(r),
-                Effect::Git(r) if matches!(r.operation, GitOp::Place { .. }) => self.placing.push(r),
+                Effect::Git(r) if matches!(r.operation, GitOp::Place { .. } | GitOp::Copy { .. }) => self.placing.push(r),
                 Effect::Git(r) => self.git(r),
                 Effect::Web(r) => self.asked.push(r),
                 Effect::Watch(r) => self.watch = Some(r),
@@ -96,6 +96,7 @@ impl Shell {
                 GitOutput::Listed(match range.from {
                     Point::Fork if !self.has_main => Err(ListError::NoFork),
                     Point::Head => Ok(self.compare(&self.head, repo)),
+                    Point::Rev(_) => Err(ListError::NoPoint(range.from)),
                     _ => Ok(self.compare(&self.main, repo)),
                 })
             }
@@ -114,7 +115,7 @@ impl Shell {
             GitOp::Points => GitOutput::Points(Points { main: Some("main".into()), commits: vec![Commit { id: "h1".into(), subject: "one".into(), ..Commit::default() }], own: 1, ..Points::default() }),
             GitOp::Resolve { .. } => GitOutput::Resolved(None),
             GitOp::Remotes => GitOutput::Remotes(vec![Remote { name: "origin".into(), url: "git@g.test:shop/web.git".into() }]),
-            GitOp::Place { .. } => unreachable!(),
+            GitOp::Place { .. } | GitOp::Copy { .. } => unreachable!(),
         };
         let more = self.core.resolve(&mut r, out).unwrap();
         self.run(more);
@@ -591,8 +592,8 @@ fn a_request_nobody_waits_for_opens_nothing() {
     s.answer("projects/", 200, &format!("[{}]", request(1)));
     s.send(Event::Palette(PaletteInput::Choose(0)));
     s.answer("merge_requests/1", 200, &request(1));
-    let GitOp::Place { folders, beside, .. } = &s.placing[0].operation else { panic!() };
-    assert_eq!((folders.clone(), *beside), (vec!["/r".to_string(), "/other".into()], true));
+    let GitOp::Place { folders, .. } = &s.placing[0].operation else { panic!() };
+    assert_eq!(folders, &["/r", "/other"]);
     s.send(Event::Palette(PaletteInput::Close));
     let placed = |state| Ok(Placed { root: "/r.worktrees/mr-1".into(), branch: None, target: "refs/remotes/origin/main".into(), state });
     s.placed(placed(PlacedState::Made));
@@ -605,4 +606,63 @@ fn a_request_nobody_waits_for_opens_nothing() {
     assert_eq!(s.view().placed.map(|p| p.1).as_deref(), Some("/r.worktrees/mr-1"));
     let kept = saved::Saved::parse("/r.worktrees/mr-1", s.kept.get("/r.worktrees/mr-1").map(String::as_str));
     assert_eq!((kept.reviews.len(), kept.reviews[0].range.from.clone(), kept.request.map(|r| r.number)), (1, Point::Branch("refs/remotes/origin/main".into()), Some(1)));
+}
+
+#[test]
+fn the_user_says_where_a_project_is_or_has_it_fetched() {
+    let mut s = with_requests();
+    s.answer("projects/", 200, &format!("[{}]", request(1)));
+    s.send(Event::Palette(PaletteInput::Choose(0)));
+    s.answer("merge_requests/1", 200, &request(1));
+    s.placed(Err(PlaceError::NoCopy));
+    assert!(matches!(s.view().trouble, Some(HubTrouble::NoCopy { why: None, .. })) && s.view().getting.is_none());
+    // This folder isn't it; and there is none.
+    s.send(Event::GetIn("/there".into()));
+    s.answer("merge_requests/1", 200, &request(1));
+    let GitOp::Place { folders, .. } = &s.placing[0].operation else { panic!() };
+    assert_eq!(folders, &["/there"]);
+    s.placed(Err(PlaceError::NoCopy));
+    assert!(matches!(s.view().trouble, Some(HubTrouble::Another { folder, .. }) if folder == "/there"));
+    s.send(Event::GetCopy);
+    assert_eq!((s.view().trouble, s.view().getting.is_some(), s.view().copying), (None, true, true));
+    s.answer("projects/shop%2Fweb", 200, r#"{"ssh_url_to_repo":"git@g.test:shop/web.git"}"#);
+    let GitOp::Copy { ssh, .. } = &s.placing[0].operation else { panic!() };
+    assert_eq!(ssh.as_deref(), Some("git@g.test:shop/web.git"));
+    s.placed(Err(PlaceError::Failed("Permission denied".into())));
+    assert!(matches!(s.view().trouble, Some(HubTrouble::NoCopy { why: Some(why), .. }) if why == "Permission denied") && !s.view().copying);
+    // Once more. Without the project's own word the address that is known
+    // will do.
+    s.send(Event::GetCopy);
+    s.answer("projects/shop%2Fweb", 403, "");
+    assert!(matches!(s.placing[0].operation, GitOp::Copy { ssh: None, .. }));
+}
+
+#[test]
+fn only_an_address_goes_to_git() {
+    let read = |url: &str| crate::requests::read_ssh(format!(r#"{{"ssh_url_to_repo":"{url}"}}"#).as_bytes(), "shop/web").is_some();
+    assert!(read("git@g.test:shop/web.git") && read("ssh://git@ssh.g.test:2222/shop/web.git") && read("git@g.test:Shop/Web.git"));
+    for bad in ["", "/tmp/shop/web", "file:///shop/web.git", "ext::sh -c x shop/web", "--upload-pack=x:shop/web", "ssh://-oProxyCommand/shop/web", "git@-x:shop/web.git", "git@g.test:else/other.git"] {
+        assert!(!read(bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_choice_that_changes_nothing_on_the_screen_is_answered() {
+    let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "1\n")]);
+    let was = s.view().range;
+    let said = |s: &Shell| s.view().toast.map(|t| t.1);
+    s.send(Event::SetRange(Range::new(Point::Branch("refs/heads/main".into()), Point::Now)));
+    assert_eq!((said(&s), s.view().changed), (Some(Toast::Same), 1));
+    s.send(Event::SetRange(was.clone().unwrap()));
+    // One that can't be compared: why, and the review is as it was.
+    let gone = Point::Rev("gone".into());
+    s.send(Event::SetRange(Range::new(gone.clone(), Point::Now)));
+    assert_eq!((said(&s), s.view().refused, s.view().range, s.view().error), (Some(Toast::Refused), Some(ListError::NoPoint(gone.clone())), was, None));
+    s.write("b.rs", Some("2\n"));
+    assert_eq!((s.view().changed, s.view().phase), (2, Phase::Review));
+    // Not agreed to yet: it still isn't.
+    let mut s = Shell::new(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    s.send(Event::Open { path: "/r".into(), range: None });
+    s.send(Event::SetRange(Range::new(gone, Point::Now)));
+    assert_eq!((s.view().phase, said(&s)), (Phase::Proposal, Some(Toast::Refused)));
 }

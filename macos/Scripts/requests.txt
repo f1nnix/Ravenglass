@@ -91,21 +91,39 @@ type 9
 until says There is no such merge request, or your account can’t see it
 key esc
 wait
-# None of the folders is a copy of its project.
+# None of the folders is a copy of its project: the user is asked.
 do openRequest:
 wait
 type parcels
 wait
 key return
-until says None of your folders is a copy of shop/site
-expect lines Choose Its Folder…
-shot request-no-copy
+until says Do you have a copy of shop/site on this Mac? The merge request gets a folder of its own beside it.
+expect lines Choose Its Folder…, Fetch the Project
+light light
+shot request-question-light
+light dark
+shot request-question
 choose $SHOP
 key return
-until lines Choose Its Folder…
+until says $SHOP is not a copy of shop/site
+expect lines Choose Its Folder…, Fetch the Project
+# There is none, and git isn't let in at first.
+run touch ../../closed
+key down return
+until says Git couldn’t fetch shop/site.
+expect lines Choose Its Folder…, Fetch the Project
+shot request-not-fetched
+run rm ../../closed
 wait
-key esc
-wait
+key down return
+window 3
+until stage review
+expect title !7 A page for the lost parcels
+expect files parcels.html
+run test "$(basename "$(dirname "$PWD")")" = site.worktrees
+run cd ../../../../../.. && test -d support/projects
+shot request-fetched
+window 2
 # The token isn't good any more.
 run touch ../../expired
 do openRequest:

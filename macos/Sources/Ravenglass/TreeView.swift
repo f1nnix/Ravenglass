@@ -189,8 +189,7 @@ final class TreeView: NSView, PageEvents, Styled {
     private func put(_ l: RowLayer, _ r: TreeRow, _ y: CGFloat) {
         let size = CGSize(width: bounds.width, height: row)
         l.position = CGPoint(x: 0, y: y)
-        // What didn't change is there, but not in the way.
-        l.opacity = r.isChanged || r.isPicked ? 1 : 0.45
+        l.opacity = 1
         if l.row != r || l.bounds.size != size {
             (l.row, l.bounds.size) = (r, size)
             l.setNeedsDisplay()
@@ -200,6 +199,11 @@ final class TreeView: NSView, PageEvents, Styled {
     final class RowLayer: CALayer {
         var row: TreeRow?
         private let arrow = CAShapeLayer()
+
+        /// The middle of an arrow so many folders deep.
+        private static func arrowX(_ depth: Int) -> CGFloat { Island.Row.arrow + 8 + CGFloat(depth) * Island.Row.indent }
+        /// What didn't change is there, but not in the way.
+        private static func strength(_ r: TreeRow) -> CGFloat { r.isChanged || r.isPicked ? 1 : 0.45 }
 
         override init() {
             super.init()
@@ -219,7 +223,7 @@ final class TreeView: NSView, PageEvents, Styled {
             guard let row else { return }
             Motion.still {
                 arrow.isHidden = !row.isFolder
-                arrow.position = CGPoint(x: Island.Row.arrow + 8 + CGFloat(row.depth) * Island.Row.indent, y: bounds.midY)
+                arrow.position = CGPoint(x: Self.arrowX(row.depth), y: bounds.midY)
                 arrow.transform = CATransform3DMakeRotation(row.isOpen ? .pi / 2 : 0, 0, 0, 1)
             }
             if soft { Motion.move(arrow, "transform.rotation.z", from: row.isOpen ? -.pi / 2 : .pi / 2) }
@@ -228,7 +232,7 @@ final class TreeView: NSView, PageEvents, Styled {
         override func draw(in ctx: CGContext) {
             guard let row else { return }
             MainActor.assumeIsolated {
-                arrow.strokeColor = Look.now.faint
+                Motion.still { (arrow.strokeColor, arrow.opacity) = (Look.now.faint, Float(Self.strength(row))) }
                 paint(row, ctx)
             }
         }
@@ -236,6 +240,14 @@ final class TreeView: NSView, PageEvents, Styled {
         @MainActor private func paint(_ r: TreeRow, _ ctx: CGContext) {
             let look = Look.now, shift = CGFloat(r.depth) * Island.Row.indent, h = bounds.height
             var right = bounds.width - Island.Row.count
+            // The folders it is in: a line from the arrow of each, the same
+            // in every row, or it would be in pieces.
+            ctx.setFillColor(look.line)
+            for d in 0..<r.depth {
+                let x = ((Self.arrowX(d) - Island.Stroke.line / 2) * contentsScale).rounded() / contentsScale
+                ctx.fill(CGRect(x: x, y: 0, width: Island.Stroke.line, height: h))
+            }
+            ctx.setAlpha(Self.strength(r))
             if r.isFolder {
                 Symbols.draw(ctx, "folder", size: Island.Icon.row, colour: look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2 + shift, y: h / 2))
             } else if let s = r.status {

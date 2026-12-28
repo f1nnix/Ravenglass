@@ -34,12 +34,13 @@ held line 26
 key o
 wait
 held code
-# Only the changes, and back.
+# Only the changes, and back. Too little is left over the line to hold it:
+# the code begins at the top, with no empty room over it.
 hold
 key f
 wait
 expect fold true
-held line 28
+expect offset 0
 key f
 wait
 expect fold false
@@ -51,6 +52,8 @@ wait
 hold
 key f
 wait
+# There is enough over it here, so it stays.
+held line 41
 key f
 wait
 held code

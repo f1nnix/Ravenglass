@@ -62,6 +62,10 @@ pub enum Toast {
     Moved,
     /// There is a newer version, but the folder has something of its own.
     Kept,
+    /// What was chosen has the very changes that were on the screen.
+    Same,
+    /// What was chosen can't be compared: `Model::refused` says why.
+    Refused,
 }
 
 /// Where a file is to be opened.
@@ -129,6 +133,7 @@ pub struct Model {
     pub range: Option<Range>,
     pub listing: Option<Arc<Listing>>,
     pub error: Option<ListError>,
+    pub refused: Option<ListError>,
     pub files: HashMap<Arc<str>, File>,
     pub open: Option<Open>,
     pub reveal: Reveal,
@@ -144,6 +149,9 @@ pub struct Model {
     path: String,
     /// What the next listing is of; `range` once it came.
     asked: Option<Range>,
+    /// The reader chose it, and this was the phase before: they are told if
+    /// nothing comes of it that can be seen.
+    chose: Option<Phase>,
     /// Ranges to try while the reader hasn't agreed to one.
     proposals: VecDeque<Range>,
     nothing: Option<(Range, Box<Listing>)>,
@@ -255,6 +263,7 @@ impl Model {
             Event::Palette(input) => self.palette(input, out),
             Event::Accounts(accounts) => self.set_accounts(accounts, out),
             Event::GetIn(folder) => self.get_in(folder, out),
+            Event::GetCopy => self.get_copy(out),
             Event::GetLatest => self.get_latest(out),
             Event::Shell(reply) => self.answer(*reply, out),
         }
@@ -390,7 +399,8 @@ impl Model {
             return;
         }
         self.save(out);
-        self.phase = Phase::Review;
+        self.chose = Some(std::mem::replace(&mut self.phase, Phase::Review));
+        self.refused = None;
         self.proposals.clear();
         self.asked = Some(range);
         self.count += 1;
@@ -441,11 +451,24 @@ impl Model {
                 return;
             }
         }
+        let chose = self.chose.take().filter(|_| self.listing.is_some());
+        let shown = self.listing.as_ref().filter(|_| chose == Some(Phase::Review)).map(|l| l.changes.clone());
         match result {
             Ok(l) if self.listing.is_some() && self.repo.as_ref().is_some_and(|r| r.branch != l.repo.branch) => return self.moved(range, *l, out),
             Ok(l) => {
                 self.error = None;
+                if shown.is_some_and(|s| s == l.changes && !s.is_empty()) {
+                    self.say(Toast::Same);
+                }
                 self.take(range, *l, out);
+            }
+            // Back to what was there: it goes on following the folder.
+            Err(e) if chose.is_some() => {
+                self.phase = chose.unwrap_or_default();
+                self.refused = Some(e);
+                self.say(Toast::Refused);
+                self.asked = self.range.clone();
+                return self.list(out);
             }
             // The folder is on main now.
             Err(ListError::NoFork) if self.range.as_ref() == Some(&range) && self.listing.is_some() => {

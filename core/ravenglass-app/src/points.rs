@@ -78,7 +78,9 @@ pub fn rows(points: &Points, from: Option<&Point>, query: &str, typed: Option<&C
     let key = |r: &PointRow| if r.kind == PointKind::Commit { format!("{} {}", r.name, r.detail) } else { r.name.clone() };
     let keys: Vec<String> = all.iter().map(key).collect();
     let mut found = fuzzy::best(query, keys.iter().map(String::as_str).zip(all), 200);
-    if let Some(c) = typed.filter(|c| !found.iter().any(|r| matches!(&r.point, Point::Before(id) | Point::Commit(id) if *id == c.id))) {
+    // A branch or a tag that is called so is what is meant, not its commit.
+    let is_named = found.iter().any(|r| r.name == query && r.kind != PointKind::Commit);
+    if let Some(c) = typed.filter(|_| !is_named).filter(|c| !found.iter().any(|r| matches!(&r.point, Point::Before(id) | Point::Commit(id) if *id == c.id))) {
         found.insert(0, PointRow { detail: c.id.chars().take(7).collect(), time: c.time, ..row(PointKind::Rev, &c.subject, Point::Rev(c.id.clone())) });
     }
     found
@@ -117,5 +119,6 @@ mod tests {
         assert_eq!(rows(&points(), None, "sec", None)[0].name, "second");
         let typed = Commit { id: "abcdef123".into(), subject: "far away".into(), ..Commit::default() };
         assert_eq!(rows(&points(), None, "abcdef", Some(&typed))[0].point, Point::Rev("abcdef123".into()));
+        assert_eq!(rows(&points(), None, "other", Some(&typed))[0].point, Point::Branch("refs/heads/other".into()));
     }
 }

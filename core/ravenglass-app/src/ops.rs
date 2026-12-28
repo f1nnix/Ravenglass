@@ -45,7 +45,7 @@ impl Range {
 // ----- git ---------------------------------------------------------------------
 
 /// Reading a repository. Only `Place` ever writes into one, and only because
-/// the user asked for that merge request.
+/// the user asked for that merge request; `Copy` makes one of its own.
 #[derive(Clone, Debug)]
 pub enum GitOp {
     /// The repository `path` is in.
@@ -63,9 +63,10 @@ pub enum GitOp {
     /// Where the folder's work is pushed to and pulled from.
     Remotes,
     /// Put a merge request into a folder of its own: a worktree of the first
-    /// of `folders` that is a copy of its project. `beside`: folders next to
-    /// these will do too.
-    Place { request: Arc<Request>, folders: Vec<String>, beside: bool },
+    /// of `folders` that is a copy of its project, or of the program's copy.
+    Place { request: Arc<Request>, folders: Vec<String> },
+    /// The same, in a copy made for it. `ssh`: the project's address for ssh.
+    Copy { request: Arc<Request>, ssh: Option<String> },
 }
 
 #[derive(Debug)]

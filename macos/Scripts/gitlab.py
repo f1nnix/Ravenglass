@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""A small GitLab on this Mac, for looking at the app: one project, which is
-the shop of shop.sh, with three merge requests.
+"""A small GitLab on this Mac, for looking at the app: shop/web, which is the
+shop of shop.sh, with two merge requests, and shop/site with one, of which
+there is no copy: git gets it from here. While FOLDER/closed is there, it
+doesn't.
 
     Scripts/gitlab.py FOLDER    FOLDER/shop is there; writes its address to
                                 FOLDER/address and answers till it is stopped
@@ -47,6 +49,16 @@ push(42, "gift-cards", "Gift cards", {
     "Sources/Billing/Invoice.swift": lambda s: s.replace("var total: Decimal = 0", "var total: Decimal = 0\n    /// Taken off after the tax.\n    var cards: [GiftCard] = []"),
 })
 push(41, "tax-rounding", "Taxes are rounded once", {"Sources/Billing/Tax.swift": lambda s: s.replace("limit: Int = 10", "limit: Int = 12")})
+# Another project, for git to fetch: plain files are enough for that.
+site, pages = at / "site.git", at / "pages"
+git(at, "init", "-q", "-b", "main", str(pages))
+(pages / "index.html").write_text("<h1>The shop</h1>\n<p>Open from nine to six.</p>\n")
+git(pages, "add", "-A"); git(pages, "commit", "-q", "-m", "The front page")
+git(at, "clone", "-q", "--bare", str(pages), str(site))
+(pages / "parcels.html").write_text("<h1>Lost parcels</h1>\n<p>Tell us the number, we will look for it.</p>\n")
+git(pages, "add", "-A"); git(pages, "commit", "-q", "-m", "Lost parcels")
+git(pages, "push", "-q", str(site), "HEAD:refs/heads/parcels", "HEAD:refs/merge-requests/7/head")
+git(site, "update-server-info")
 # Its way in the settings, its files beside: git goes to the folder.
 git(shop, "remote", "add", "origin", f"{address}/shop/web.git")
 git(shop, "config", f"url.{server}.insteadOf", f"{address}/shop/web.git")
@@ -67,6 +79,9 @@ class Answers(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path, query = unquote(url.path), {k: v[0] for k, v in parse_qs(url.query).items()}
         token = self.headers.get("PRIVATE-TOKEN")
+        if path.startswith("/shop/site.git/") and not (at / "closed").exists():
+            file = (site / path.removeprefix("/shop/site.git/")).resolve()
+            if file.is_relative_to(site) and file.is_file(): return self.give(200, file.read_bytes(), "application/octet-stream")
         if not path.startswith("/api/v4/"): return self.say(404, {})
         # A server that sends the token on to somebody else.
         if token == "sent-on": return self.say(302, {}, f"http://127.0.0.1:{port}/api/v4/leak")
@@ -78,16 +93,20 @@ class Answers(BaseHTTPRequestHandler):
             mine = [cards] if query.get("reviewer_username") == "ann" else [other] if query.get("scope") == "created_by_me" else []
             return self.say(200, mine)
         if path == "projects/shop/web/merge_requests": return self.say(200, [cards, taxes])
+        # Nobody is at port 1: git has to go another way.
+        if path == "projects/shop/site": return self.say(200, {"path_with_namespace": "shop/site", "ssh_url_to_repo": "ssh://git@127.0.0.1:1/shop/site.git"})
         for r in (cards, taxes, other):
             if path == f"projects/{r['references']['full'].replace('!', '/merge_requests/')}": return self.say(200, r)
         self.say(404, {"message": "404 Not found"})
 
     def say(self, status, body, to=None):
         if self.path.endswith("/leak"): (at / "leaked").touch()
-        data = json.dumps(body).encode()
+        self.give(status, json.dumps(body).encode(), "application/json", to)
+
+    def give(self, status, data, kind, to=None):
         self.send_response(status)
         if to: self.send_header("Location", to)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

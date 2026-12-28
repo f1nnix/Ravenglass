@@ -5,13 +5,18 @@
 //! branch it goes to, and a worktree is added beside the repository. No
 //! branch of the user's, no file of another worktree and no setting is
 //! touched, and nothing that came with the request is run: hooks are off.
+//!
+//! If the user has no copy of the project and wants it fetched, a repository
+//! of the program's own is made for it, in the program's folder.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use ravenglass_app::requests::remote_for;
 use ravenglass_app::{PlaceError, Placed, PlacedState, Remote, Request};
 
@@ -19,11 +24,16 @@ use crate::git::{Failed, Git, program, text};
 
 /// Fetching may take long, but not for ever: a server may just not answer.
 const PATIENCE: Duration = Duration::from_secs(300);
+/// The same for a whole project, with all its history.
+const PATIENCE_FOR_ALL: Duration = Duration::from_secs(3600);
+/// Whether a server lets git in is known soon.
+const PATIENCE_FOR_A_WORD: Duration = Duration::from_secs(20);
 
 /// Git that may write, in the folder `at`.
 struct Writer<'a> {
     program: &'a Path,
     at: PathBuf,
+    patience: Duration,
 }
 
 impl Writer<'_> {
@@ -55,7 +65,7 @@ impl Writer<'_> {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if begun.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(5)),
+                Ok(None) if begun.elapsed() < self.patience => std::thread::sleep(Duration::from_millis(5)),
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -138,33 +148,104 @@ fn behind_alias(url: &str) -> Option<String> {
     Some(format!("{user}@{real}:{path}"))
 }
 
-/// The first folder that is a copy of the request's project, and the remote
-/// that is the project.
-fn copy_of(request: &Request, folders: &[String], beside: bool) -> Option<(Git, Remote)> {
+/// One at a time for a project: the second finds what the first has brought.
+fn turn(request: &Request) -> Arc<Mutex<()>> {
+    static ALL: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    ALL.lock().entry(format!("{}/{}", request.address, request.project).to_lowercase()).or_default().clone()
+}
+
+/// Where the program keeps its own copy of the request's project. `None`:
+/// the names are not ones to make folders of.
+fn own(request: &Request, support: &Path) -> Option<PathBuf> {
+    let site = request.address.split_once("://")?.1.replace([':', '/'], "-");
+    let site = site.trim_matches(['-', '.']);
+    let is_good = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(|c: char| c.is_control());
+    (is_good(site) && request.project.split('/').all(is_good)).then(|| support.join("projects").join(site).join(&request.project))
+}
+
+/// The first of the folders that is a copy of the request's project, or the
+/// program's own copy; and the remote that is the project. Nothing else is
+/// looked at: the user is asked instead.
+fn copy_of(request: &Request, folders: &[String], support: &Path) -> Option<(Git, Remote)> {
     let look = |folder: &Path| {
         let (git, _) = Git::open(folder.to_str()?).ok()?;
         let remote = remote_for(&git.remotes(), request)?.clone();
         Some((git, remote))
     };
-    if let Some(found) = folders.iter().find_map(|f| look(Path::new(f))) {
-        return Some(found);
+    folders.iter().find_map(|f| look(Path::new(f))).or_else(|| {
+        let at = own(request, support).filter(|at| at.join(".git").is_dir())?;
+        // One that never came whole is as good as none.
+        look(&at).filter(|(git, _)| git.ask(&["for-each-ref", "--count=1", "refs/ravenglass"]).is_ok_and(|s| !s.is_empty()))
+    })
+}
+
+pub(crate) fn place(request: &Request, folders: &[String], support: &Path) -> Result<Placed, PlaceError> {
+    let turn = turn(request);
+    let _turn = turn.lock();
+    let (git, remote) = copy_of(request, folders, support).ok_or(PlaceError::NoCopy)?;
+    put(&git, &remote, request, PATIENCE).map_err(|e| PlaceError::Failed(e.0))
+}
+
+/// Puts a request into a copy of its project that is made for it, for the
+/// user has none. Git gets in as it does for the user: over ssh if it can,
+/// or else over https.
+pub(crate) fn copy(request: &Request, ssh: Option<&str>, support: &Path) -> Result<Placed, PlaceError> {
+    let turn = turn(request);
+    let _turn = turn.lock();
+    let failed = |e: Failed| PlaceError::Failed(e.0);
+    // Another window may have brought it meanwhile.
+    if let Some((git, remote)) = copy_of(request, &[], support) {
+        return put(&git, &remote, request, PATIENCE).map_err(failed);
     }
-    // People keep their projects side by side. In the home folder itself the
-    // system would ask about each of the user's documents.
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let parents: BTreeSet<&Path> = folders.iter().filter_map(|f| Path::new(f).parent()).filter(|p| Some(*p) != home.as_deref() && p.parent().is_some()).collect();
-    let near = parents.into_iter().filter(|_| beside).filter_map(|p| std::fs::read_dir(p).ok()).flat_map(|d| d.flatten().take(300).map(|e| e.path()));
-    near.filter(|p| p.join(".git").exists() && !folders.iter().any(|f| Path::new(f) == p)).find_map(|p| look(&p))
+    let at = own(request, support).ok_or_else(|| PlaceError::Failed(format!("{} is not a name of a project", request.project)))?;
+    std::fs::create_dir_all(&at).map_err(|e| PlaceError::Failed(e.to_string()))?;
+    let made = make(&at, request, ssh).and_then(|(git, remote)| put(&git, &remote, request, PATIENCE_FOR_ALL));
+    if made.is_err() {
+        // Half a project is of no use, and may be large.
+        let _ = std::fs::remove_dir_all(&at);
+    }
+    made.map_err(failed)
 }
 
-pub(crate) fn place(request: &Request, folders: &[String], beside: bool) -> Result<Placed, PlaceError> {
-    let (git, remote) = copy_of(request, folders, beside).ok_or(PlaceError::NoCopy)?;
-    put(&git, &remote, request).map_err(|e| PlaceError::Failed(e.0))
-}
-
-fn put(git: &Git, remote: &Remote, request: &Request) -> Result<Placed, Failed> {
+/// An empty repository that knows where its project is.
+fn make(at: &Path, request: &Request, ssh: Option<&str>) -> Result<(Git, Remote), Failed> {
     let program = program().ok_or_else(|| Failed("no git".into()))?;
-    let writer = Writer { program, at: git.root.clone() };
+    let url = format!("{}/{}.git", request.address, request.project);
+    let writer = |patience| Writer { program, at: at.into(), patience };
+    let head = format!("refs/merge-requests/{}/head", request.number);
+    // The remote has the address the project is known by; the way there is
+    // a setting beside it.
+    let instead = |way: &str| format!("url.{way}.insteadOf");
+    let mut said = Vec::new();
+    let mut ways = ssh.map(Some).into_iter().chain([None]);
+    let way = ways.find(|way| {
+        let setting = way.map(|w| format!("{}={url}", instead(w)));
+        let mut args: Vec<&str> = setting.iter().flat_map(|s| ["-c", s]).collect();
+        args.extend(["ls-remote", "--quiet", "--end-of-options", &url, &head]);
+        writer(PATIENCE_FOR_A_WORD).ask(&args).map_err(|e| said.push(reason(&e.0))).is_ok()
+    });
+    let way = way.ok_or_else(|| Failed(said.join("\n")))?;
+    let writer = writer(PATIENCE);
+    writer.ask(&["init", "--quiet", "--template="])?;
+    writer.ask(&["config", "remote.origin.url", &url])?;
+    writer.ask(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"])?;
+    if let Some(way) = way {
+        writer.ask(&["config", &instead(way), &url])?;
+    }
+    let (git, _) = Git::open(at.to_str().ok_or_else(|| Failed("the folder has a strange name".into()))?).map_err(|e| Failed(format!("{e:?}")))?;
+    Ok((git, Remote { name: "origin".into(), url }))
+}
+
+/// The line that says why git wasn't let in, of the many it says.
+fn reason(said: &str) -> String {
+    const NOTHING: [&str; 5] = ["Warning:", "**", "fatal: Could not read from remote", "Please make sure", "and the repository exists"];
+    let line = said.lines().map(str::trim).find(|l| !l.is_empty() && !NOTHING.iter().any(|n| l.starts_with(n))).unwrap_or(said);
+    line.strip_prefix("fatal: ").unwrap_or(line).to_string()
+}
+
+fn put(git: &Git, remote: &Remote, request: &Request, patience: Duration) -> Result<Placed, Failed> {
+    let program = program().ok_or_else(|| Failed("no git".into()))?;
+    let writer = Writer { program, at: git.root.clone(), patience };
     let (name, n) = (&remote.name, request.number);
     if !is_name(&request.target) || !is_name(name) {
         return Err(Failed(format!("{} is not a name of a branch", request.target)));
@@ -228,7 +309,7 @@ fn renew(git: &Git, program: &Path, t: &Tree, latest: &str, before: Option<&str>
     if t.head == latest || git.is(&["merge-base", "--is-ancestor", latest, &t.head]) {
         return Ok(PlacedState::Same);
     }
-    let there = Writer { program, at: t.path.clone() };
+    let there = Writer { program, at: t.path.clone(), patience: PATIENCE };
     let is_ours = before == Some(&*t.head) || git.is(&["merge-base", "--is-ancestor", &t.head, latest]);
     let is_clean = there.ask(&["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"])?.is_empty();
     if t.branch.is_some() || !is_ours || !is_clean {

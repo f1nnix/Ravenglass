@@ -1,0 +1,47 @@
+# Choosing from what to what: something is always said or seen.
+open $SHOP
+key return
+until stage review
+run git branch develop main && git branch old main
+# The very changes that are on the screen.
+do chooseRange:
+wait
+type develop
+wait
+key return
+wait
+key return
+until toast These are the same changes as before
+expect from branch
+expect changed 5
+# Asked again at once, while the list is still fading: it is there all the same.
+do chooseRange:
+wait
+expect lines The whole branch, What is not committed, Orders have discounts, Orders and invoices, develop, main, old
+# A branch that is gone by then: why, and the review goes on as it was.
+type old
+wait
+key return
+wait
+run git branch -qD old
+key return
+until toast old is no longer in the repository
+shot range-refused
+expect from branch
+expect changed 5
+run echo "new" > late.txt
+until changed 6
+# Up to a branch: what it has since the two parted.
+run git switch -q -c other main && echo x > other.txt && git add other.txt && git -c user.name=A -c user.email=a@example.com commit -qm other && git switch -q discounts
+wait
+do chooseRange:
+wait
+type develop
+wait
+key return
+wait
+type other
+wait
+key return
+until changed 1
+expect files other.txt

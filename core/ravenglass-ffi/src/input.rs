@@ -42,6 +42,7 @@ pub enum Input {
     PaletteClose,
     Accounts { accounts: Vec<AccountItem> },
     GetIn { folder: String },
+    GetCopy,
     GetLatest,
 }
 
@@ -90,6 +91,7 @@ impl From<Input> for Event {
             I::PaletteClose => Event::Palette(PaletteInput::Close),
             I::Accounts { accounts } => Event::Accounts(accounts.into_iter().map(|a| Account { address: a.address, user: a.user }).collect()),
             I::GetIn { folder } => Event::GetIn(folder),
+            I::GetCopy => Event::GetCopy,
             I::GetLatest => Event::GetLatest,
         }
     }

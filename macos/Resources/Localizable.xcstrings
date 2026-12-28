@@ -456,7 +456,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Выбрать его папку…"
+            "value": "Выбрать папку с копией…"
           }
         }
       }
@@ -561,6 +561,16 @@
         }
       }
     },
+    "Do you have a copy of %@ on this Mac? The merge request gets a folder of its own beside it.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть ли на этом Mac копия %@? Запрос на слияние получит свою папку рядом с ней."
+          }
+        }
+      }
+    },
     "Edit": {
       "localizations": {
         "ru": {
@@ -607,6 +617,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Огранка"
+          }
+        }
+      }
+    },
+    "Fetch the Project": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Получить проект"
+          }
+        }
+      }
+    },
+    "Fetching %@. The first time this can take a few minutes…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Получаем %@. В первый раз это может занять несколько минут…"
           }
         }
       }
@@ -777,6 +807,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Получаем !%lld %@…"
+          }
+        }
+      }
+    },
+    "Git couldn’t fetch %@.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Git не смог получить %@."
           }
         }
       }
@@ -1059,16 +1099,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ночь"
-          }
-        }
-      }
-    },
-    "None of your folders is a copy of %@": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Среди ваших папок нет копии %@"
           }
         }
       }
@@ -1847,6 +1877,16 @@
         }
       }
     },
+    "These are the same changes as before": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменения те же, что и были"
+          }
+        }
+      }
+    },
     "This is the latest version": {
       "localizations": {
         "ru": {
@@ -2033,6 +2073,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "черновик"
+          }
+        }
+      }
+    },
+    "if there is no copy": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "если копии нет"
           }
         }
       }

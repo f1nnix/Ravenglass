@@ -255,6 +255,8 @@ import RavenglassRust
         case "selected": window.code.selectedText ?? ""
         case "text": window.code.doc.map { d in (0..<min(d.new.count, 1)).map(d.new.string).joined() } ?? ""
         case "top": "\(window.code.sight.top)"
+        // Below 0: empty room over the first line.
+        case "offset": "\(Int(window.code.scroll.offset.rounded()))"
         case "palette":
             switch s?.palette?.kind {
             case .files: "files"
@@ -262,12 +264,14 @@ import RavenglassRust
             case .requests: "requests"
             case nil: ""
             }
-        case "says": window.paletteSays
+        // What git said is on the lines below.
+        case "says": window.paletteSays.components(separatedBy: "\n")[0]
         case "lines": window.paletteLines.joined(separator: ", ")
         case "toast": window.toastSays
         case "title": window.title
         case "folder": window.folder ?? ""
         case "link": link
+        case "copies": Settings.copies.joined(separator: " ")
         case "accounts": Settings.accounts.map { "\($0.user)" }.joined(separator: " ")
         case "sidebar": "\(!Settings.isSidebarHidden)"
         case "finding": "\(window.finding)"

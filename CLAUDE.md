@@ -39,9 +39,10 @@ To release: set `version` in `core/Cargo.toml`, build once so that `Cargo.lock` 
 ## Rules
 
 - **The repository is only read.** Git is run without optional locks, and nothing it runs may write. Tests make repositories of their own; a real one is only for `speed.sh`.
-- **One exception:** `place.rs`, when the user opens a merge request or asks for its latest version. It fetches the request and its target branch, adds a worktree beside the repository, and moves that worktree only while it is clean and has no commits of its own. Never a branch, the user's files, their settings, `FETCH_HEAD`; hooks are off, because the code isn't the user's. Nothing else may write.
+- **One exception:** `place.rs`, when the user opens a merge request or asks for its latest version. It fetches the request and its target branch, adds a worktree beside the repository, and moves that worktree only while it is clean and has no commits of its own. If the user has no copy of the project and says so, it makes one in the app's support folder (`projects/`). Never a branch, the user's files, their settings, `FETCH_HEAD`; hooks are off, because the code isn't the user's. Nothing else may write.
 - **A token stays in Swift**: in the Keychain, never in the core, on the disk or in a message, and goes only to the server it was given for, over https (http for this Mac alone), not after a redirect.
-- **Nothing jumps.** Folding, old code, all files, a change by the agent, the find strip: the line and the row the reader looks at stay where they are on the screen.
+- **Nothing jumps.** Folding, old code, all files, a change by the agent, the find strip: the line and the row the reader looks at stay where they are on the screen. Only folded code never hangs under an empty top: if too little is left over the line to hold it there, or all that is left fits in the window, the code begins at the top.
+- **Nobody's folders are searched.** Where a project is, the user is asked, once; only folders they opened or chose are looked at.
 - The core decides, the shell draws. The shell tells where the reader is (`scrolled`) only when scrolling has settled, and calls `code.flush()` before anything that starts from that place.
 - The main thread only draws. What takes time is done in the core's threads; a list makes the words of the rows that are seen.
 - No git words where plain ones do. No editor, commits, comments, two columns; nothing is written to GitLab.
@@ -55,4 +56,4 @@ The interface follows Islands, the look shared by our programs: `../islands`. Be
 - Sizes, colours, type and times come from its tokens (the Swift package `Islands`); none is written by hand.
 - The theme at the start is Facets.
 - A screen is ready when pictures of the running program, light and dark, pass `../islands/guide/checklist.md`.
-- What this program does its own way: a changed file has a bar in place of an icon, green for new, blue for changed, coral for deleted, the same in every theme; comments in code are `dim`, not `faint`, because here they are read.
+- What this program does its own way: a changed file has a bar in place of an icon, green for new, blue for changed, coral for deleted, the same in every theme; in the list of files a `line` goes down from the arrow of each open folder, as in the code; comments in code are `dim`, not `faint`, because here they are read.

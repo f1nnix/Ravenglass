@@ -42,6 +42,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     /// The accounts are in the palette, not what the core has for it.
     private var steps: AccountSteps?
     private var placed: UInt64 = 0
+    /// Where the user says the copy of a merge request's project is.
+    private var copy: String?
     /// What the palette says in place of rows, or about them.
     var paletteSays: String { palette.said }
     var paletteLines: [String] { palette.isHidden ? [] : palette.titles }
@@ -172,11 +174,15 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             case .latest: toast.say(tr("This is the latest version"))
             case .moved: toast.say(tr("This is the latest version now"))
             case .kept: toast.say(tr("There is a newer version, but this folder has changes of its own"))
+            case .same: toast.say(tr("These are the same changes as before"))
+            case let .refused(trouble): toast.say(RangeWords.trouble(trouble, s.path))
             }
         }
         if was?.stage != s.stage { arrange() }
         if s.placedSerial != placed {
             placed = s.placedSerial
+            if let copy, !Settings.copies.contains(copy) { Settings.copies.append(copy) }
+            copy = nil
             AppDelegate.shared.open(s.placed)
         }
         onTake?()
@@ -285,7 +291,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             if was?.palette != nil, steps == nil { hidePalette() }
             return
         }
-        let isNew = palette.isHidden || steps != nil, version = (p.version, p.kind, p.from != nil)
+        // The shield tells whether it is wanted: one that fades isn't hidden yet.
+        let isNew = shield.isHidden || steps != nil, version = (p.version, p.kind, p.from != nil)
         steps = nil
         let isSame = version == paletteVersion && p.query == was?.palette?.query && s.asking == was?.asking && s.getting == was?.getting && s.hubTrouble == was?.hubTrouble
         guard isNew || !isSame else { return }
@@ -306,7 +313,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         }
         var c = PaletteView.Content(hint: hint, chosen: chosen, lines: lines, note: lines.isEmpty ? tr("Nothing found") : "")
         if p.kind == .requests {
-            c.note = s.getting.map { tr("Getting !%lld %@…", Int($0.number), $0.title) } ?? s.hubTrouble.map(RangeWords.trouble)
+            c.note = s.getting.map { s.copying ? tr("Fetching %@. The first time this can take a few minutes…", $0.project) : tr("Getting !%lld %@…", Int($0.number), $0.title) } ?? s.hubTrouble.map(RangeWords.trouble)
                 ?? (requests > 0 ? "" : s.asking ? tr("Asking GitLab…") : p.query.isEmpty ? tr("There are no open merge requests for you") : tr("Nothing found"))
             c.noteIsFirst = requests == 0
             if s.asking, requests > 0 { c.aside = tr("Asking GitLab…") }
@@ -319,7 +326,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     }
 
     private func comePalette() {
-        let wasHidden = palette.isHidden
+        let wasHidden = shield.isHidden
         shield.isHidden = false
         place()
         if wasHidden { palette.come() }
@@ -340,11 +347,23 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     /// What can be done about the trouble with merge requests.
     private func remedies(_ s: Snapshot) -> [PaletteView.Line] {
-        let line = { [weak self] (symbol: String, title: String, run: @escaping (ReviewWindow) -> Void) in PaletteView.Line((symbol, title, "", "")) { [weak self] in self.map(run) } }
+        func line(_ symbol: String, _ title: String, _ detail: String = "", run: @escaping (ReviewWindow) -> Void) -> PaletteView.Line {
+            PaletteView.Line((symbol, title, detail, "")) { [weak self] in self.map(run) }
+        }
         return switch s.hubTrouble {
         case .noAccount: [line("plus", tr("Add a GitLab Account…")) { $0.begin(.address) }]
         case let .denied(address): [line("key", tr("Enter a New Token…")) { $0.begin(.token(address)) }]
-        case .noCopy, .another: [line("folder", tr("Choose Its Folder…")) { w in AppDelegate.shared.chooseFolders().first.map { w.send(.getIn(folder: $0.path)) } }]
+        case .noCopy, .another: [
+            line("folder", tr("Choose Its Folder…")) { w in
+                guard let folder = AppDelegate.shared.chooseFolders().first?.path else { return }
+                w.copy = folder
+                w.send(.getIn(folder: folder))
+            },
+            line("arrow.down.circle", tr("Fetch the Project"), tr("if there is no copy")) { w in
+                w.copy = nil
+                w.send(.getCopy)
+            },
+        ]
         default: []
         }
     }

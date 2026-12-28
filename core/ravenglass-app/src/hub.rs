@@ -17,6 +17,8 @@ pub struct Hub {
     pub trouble: Option<HubTrouble>,
     /// It is being brought here.
     pub getting: Option<Arc<Request>>,
+    /// Its whole project is, for there was no copy of it.
+    pub copying: bool,
     /// A folder with a request is ready to be opened.
     pub placed: Option<(u64, String)>,
     /// Folders where a copy of a project may be.
@@ -40,8 +42,9 @@ pub enum HubTrouble {
     Denied { address: String },
     Unreachable { address: String, why: String },
     NoRequest,
-    /// None of the folders is a copy of its project.
-    NoCopy(Arc<Request>),
+    /// None of the folders is a copy of its project: the user knows whether
+    /// there is one. `why`: git tried to fetch it, and couldn't.
+    NoCopy { request: Arc<Request>, why: Option<String> },
     /// The folder that was chosen isn't one.
     Another { folder: String, request: Arc<Request> },
     /// What git said.
@@ -56,6 +59,8 @@ pub enum Asked {
     Typed { query: String },
     /// The chosen one, as it is now; `folder`: where it is to be put.
     Chosen { folder: Option<String> },
+    /// Where the project of the chosen one can be got.
+    Project,
 }
 
 impl Hub {
@@ -65,6 +70,7 @@ impl Hub {
 
     pub fn close(&mut self) {
         (self.getting, self.trouble, self.typed) = (None, None, None);
+        self.copying = false;
     }
 }
 
@@ -174,6 +180,16 @@ impl Model {
                     }
                 }
             }
+            // Without an answer there is still the address that is known.
+            Asked::Project => {
+                if let Some(request) = self.hub.getting.clone() {
+                    let ssh = requests::read_ssh(&answer.body, &request.project).filter(|_| good);
+                    out.git(GitOp::Copy { request: request.clone(), ssh }, move |o| match o {
+                        GitOutput::Placed(result) => Some(Reply::Placed { round, request, folder: None, result }),
+                        _ => None,
+                    });
+                }
+            }
         }
         self.heard();
     }
@@ -192,7 +208,7 @@ impl Model {
     pub(crate) fn request_rows(&self, query: &str) -> Vec<PaletteRow> {
         let hub = &self.hub;
         // It is about one request now.
-        if hub.getting.is_some() || matches!(hub.trouble, Some(HubTrouble::NoCopy(_) | HubTrouble::Another { .. })) {
+        if hub.getting.is_some() || matches!(hub.trouble, Some(HubTrouble::NoCopy { .. } | HubTrouble::Another { .. })) {
             return Vec::new();
         }
         let rows = match requests::named(query, &hub.accounts, hub.here.as_ref()) {
@@ -210,13 +226,23 @@ impl Model {
         let path = requests::one(&request.project, request.number);
         let address = request.address.clone();
         self.hub.trouble = None;
+        self.hub.copying = false;
         self.hub.getting = Some(request);
         self.ask(&address, path, Asked::Chosen { folder }, out);
     }
 
+    /// The user has no copy of the project: it is to be fetched.
+    pub(crate) fn get_copy(&mut self, out: &mut Out) {
+        if let Some(HubTrouble::NoCopy { request, .. } | HubTrouble::Another { request, .. }) = self.hub.trouble.clone() {
+            self.ask(&request.address, requests::project(&request.project), Asked::Project, out);
+            (self.hub.getting, self.hub.copying, self.hub.trouble) = (Some(request), true, None);
+            self.fill_palette();
+        }
+    }
+
     /// The user showed where the copy of the project is.
     pub(crate) fn get_in(&mut self, folder: String, out: &mut Out) {
-        if let Some(HubTrouble::NoCopy(request) | HubTrouble::Another { request, .. }) = self.hub.trouble.clone() {
+        if let Some(HubTrouble::NoCopy { request, .. } | HubTrouble::Another { request, .. }) = self.hub.trouble.clone() {
             self.get_request(request, Some(folder), out);
             self.fill_palette();
         }
@@ -233,11 +259,10 @@ impl Model {
 
     fn place(&mut self, request: Arc<Request>, folder: Option<String>, out: &mut Out) {
         self.hub.getting = Some(request.clone());
-        let is_chosen = folder.is_some();
-        let folders = folder.map_or_else(|| self.repo.iter().map(|r| r.root.clone()).chain(self.hub.folders.clone()).collect(), |f| vec![f]);
+        let folders = folder.clone().map_or_else(|| self.repo.iter().map(|r| r.root.clone()).chain(self.hub.folders.clone()).collect(), |f| vec![f]);
         let round = self.hub.round;
-        out.git(GitOp::Place { request: request.clone(), folders: folders.clone(), beside: !is_chosen }, move |o| match o {
-            GitOutput::Placed(result) => Some(Reply::Placed { round, request, folder: folders.into_iter().next().filter(|_| is_chosen), result }),
+        out.git(GitOp::Place { request: request.clone(), folders }, move |o| match o {
+            GitOutput::Placed(result) => Some(Reply::Placed { round, request, folder, result }),
             _ => None,
         });
     }
@@ -247,6 +272,7 @@ impl Model {
         if round != self.hub.round || self.hub.getting.is_none() {
             return;
         }
+        let was_copying = std::mem::take(&mut self.hub.copying);
         self.hub.getting = None;
         match result {
             Ok(placed) if self.phase == Phase::Review && self.repo.as_ref().is_some_and(|r| r.root == placed.root) => {
@@ -267,11 +293,14 @@ impl Model {
                 // The window that opens it finds its review there.
                 out.load_for(placed.root.clone(), move |text| Reply::Prior { placed, request, text });
             }
-            Err(PlaceError::NoCopy) => self.hub.trouble = Some(match folder {
-                Some(folder) => HubTrouble::Another { folder, request },
-                None => HubTrouble::NoCopy(request),
-            }),
-            Err(PlaceError::Failed(why)) => self.hub.trouble = Some(HubTrouble::Failed(why)),
+            Err(e) => {
+                self.hub.trouble = Some(match (e, folder) {
+                    (PlaceError::NoCopy, Some(folder)) => HubTrouble::Another { folder, request },
+                    (PlaceError::NoCopy, None) => HubTrouble::NoCopy { request, why: None },
+                    (PlaceError::Failed(why), _) if was_copying => HubTrouble::NoCopy { request, why: Some(why) },
+                    (PlaceError::Failed(why), _) => HubTrouble::Failed(why),
+                });
+            }
         }
         self.fill_palette();
     }

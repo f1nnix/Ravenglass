@@ -12,20 +12,22 @@ use parking_lot::Mutex;
 use ravenglass_app::*;
 use ravenglass_runtime::{Runtime, Ui};
 
-const AT: &str = "https://gitlab.test";
+/// Nobody is there, and git hears so at once.
+const AT: &str = "https://127.0.0.1:1";
 
-/// Answers by the beginning of what is asked; anything else isn't there.
+/// Answers by the beginning of what is asked, the longest one that fits;
+/// anything else isn't there.
 #[derive(Default)]
 struct GitLab(Mutex<BTreeMap<String, (u16, String)>>);
 
-struct Shell(Arc<GitLab>);
+struct Shell(Arc<GitLab>, String);
 
 impl Ui for Shell {
     fn render(&self) {}
 
     fn web(&self, op: &WebOp) -> WebAnswer {
-        assert_eq!(op.address, AT);
-        let (status, body) = self.0.0.lock().iter().find(|a| op.path.starts_with(a.0)).map_or((404, "{}".into()), |a| a.1.clone());
+        assert_eq!(op.address, self.1);
+        let (status, body) = self.0.0.lock().iter().rev().find(|a| op.path.starts_with(a.0)).map_or((404, "{}".into()), |a| a.1.clone());
         WebAnswer { status, body: body.into(), trouble: None }
     }
 }
@@ -36,6 +38,8 @@ struct World {
     web: Repository,
     dev: PathBuf,
     gitlab: Arc<GitLab>,
+    /// Where the server is.
+    address: String,
 }
 
 impl World {
@@ -46,12 +50,25 @@ impl World {
         run(&dev, &["clone", "-q", "server.git", "author"]);
         web.git(&format!("remote add origin {AT}/shop/web.git"));
         web.git(&format!("config url.{}.insteadOf {AT}/shop/web.git", dev.join("server.git").display()));
-        let w = World { web, dev, gitlab: Arc::default() };
+        let w = World { web, dev, gitlab: Arc::default(), address: AT.into() };
         run(&w.author(), &["switch", "-qc", "cards"]);
         w.push("cards", "a.rs", "1\ntwo\n3\n");
         w.say("projects/shop%2Fweb/merge_requests/1", 200, &json("opened", ""));
         w.say("projects/shop%2Fweb/merge_requests?", 200, &format!("[{}]", json("opened", "")));
         w.say("merge_requests?", 200, "[]");
+        w
+    }
+
+    /// The server is a folder on this Mac, which git can fetch from, and the
+    /// user has no copy of the project.
+    fn far() -> World {
+        let mut w = World::new();
+        w.address = format!("file://{}/site", w.dev.display());
+        std::fs::create_dir_all(w.dev.join("site/shop")).unwrap();
+        std::fs::rename(w.dev.join("server.git"), w.dev.join("site/shop/web.git")).unwrap();
+        run(&w.author(), &["remote", "set-url", "origin", &format!("{}/shop/web.git", w.address)]);
+        w.web.git("remote remove origin");
+        w.say("merge_requests?", 200, &format!("[{}]", json("opened", "")));
         w
     }
 
@@ -82,12 +99,28 @@ impl World {
 
     fn open(&self, at: &Path) -> App {
         let support = self.dev.join("support");
-        let runtime = Runtime::start(support.clone(), Arc::new(Shell(self.gitlab.clone())));
-        runtime.send(Event::Accounts(vec![Account { address: AT.into(), user: "ann".into() }]));
+        let runtime = Runtime::start(support.clone(), Arc::new(Shell(self.gitlab.clone(), self.address.clone())));
+        runtime.send(Event::Accounts(vec![Account { address: self.address.clone(), user: "ann".into() }]));
         runtime.send(Event::Open { path: at.to_str().unwrap().into(), range: None });
         let app = App { runtime, support };
         app.until("the folder", |v| v.repo.is_some() && !v.loading);
         app
+    }
+
+    /// Opens the palette, picks the only request, and is asked where its
+    /// project is.
+    fn ask(&self, app: &App) {
+        app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
+        app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1) && !v.asking);
+        app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
+        app.until("the question", |v| matches!(v.trouble, Some(HubTrouble::NoCopy { why: None, .. })) && v.getting.is_none());
+    }
+
+    /// The same, and has it fetched.
+    fn fetch(&self, app: &App) -> PathBuf {
+        self.ask(app);
+        app.runtime.send(Event::GetCopy);
+        app.until("the project", |v| v.placed.is_some() && v.palette.is_none()).placed.unwrap().1.into()
     }
 
     /// Opens the palette, picks the only request, and waits for the folder.
@@ -201,7 +234,7 @@ fn a_folder_that_was_thrown_away_is_made_again() {
 }
 
 #[test]
-fn a_copy_of_the_project_is_looked_for() {
+fn the_user_says_where_the_copy_is() {
     let w = World::new();
     let other = Repository::new(&[("x", "x\n")]);
     w.say("merge_requests?", 200, &format!("[{}]", json("opened", "")));
@@ -209,17 +242,62 @@ fn a_copy_of_the_project_is_looked_for() {
     app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![] }));
     app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1));
     app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
-    app.until("no copy", |v| matches!(v.trouble, Some(HubTrouble::NoCopy(_))) && v.getting.is_none());
+    app.until("no copy", |v| matches!(v.trouble, Some(HubTrouble::NoCopy { .. })) && v.getting.is_none());
     app.runtime.send(Event::GetIn(other.at.to_str().unwrap().into()));
     app.until("another project", |v| matches!(v.trouble, Some(HubTrouble::Another { .. })));
     app.runtime.send(Event::GetIn(w.web.at.to_str().unwrap().into()));
     app.until("the folder", |v| v.placed.is_some());
-    // One beside a folder that is known is found without a question.
-    app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![w.dev.join("author").to_str().unwrap().into()] }));
+    // Once it is known, nobody is asked.
+    app.runtime.send(Event::Palette(PaletteInput::Requests { folders: vec![w.web.at.to_str().unwrap().into()] }));
     app.until("the list", |v| v.palette.as_ref().is_some_and(|p| p.rows.len() == 1));
     let before = app.runtime.view().placed;
     app.runtime.send(Event::Palette(PaletteInput::Choose(0)));
     app.until("the folder again", |v| v.placed != before);
+}
+
+#[test]
+fn without_a_copy_the_project_is_fetched() {
+    let w = World::far();
+    let other = Repository::new(&[("x", "x\n")]);
+    // There is no way over ssh: port 1 is nobody's.
+    w.say("projects/shop%2Fweb", 200, r#"{"ssh_url_to_repo":"ssh://git@127.0.0.1:1/shop/web.git"}"#);
+    w.say("projects/shop%2Fweb/merge_requests/1", 200, &json("opened", ""));
+    let app = w.open(&other.at);
+    let at = w.fetch(&app);
+    let own = at.parent().unwrap().parent().unwrap().join("web");
+    assert!(at.starts_with(app.support.join("projects")) && at.ends_with("shop/web.worktrees/mr-1"), "{at:?}");
+    assert!(!std::fs::read_to_string(own.join(".git/config")).unwrap().contains("ssh://"));
+    let there = w.open(&at);
+    let v = there.until("the review", |v| v.phase == Phase::Review && v.open.is_some());
+    assert_eq!((changes(&v), v.range.unwrap().from), (vec!["a.rs".to_string()], Point::Branch("refs/remotes/origin/main".into())));
+    // A newer version comes into it as into any other, and it is found again.
+    let second = w.push("more", "a.rs", "1\ntwo\nthree\n");
+    there.runtime.send(Event::GetLatest);
+    there.until("the latest", |v| v.toast.is_some_and(|t| t.1 == Toast::Moved) && v.palette.is_none());
+    assert_eq!(run(&at, &["rev-parse", "HEAD"]), second);
+    assert_eq!(w.get(&app), at);
+}
+
+#[test]
+fn half_a_project_is_thrown_away() {
+    let w = World::far();
+    let other = Repository::new(&[("x", "x\n")]);
+    let own = w.dev.join("support/projects").join(w.address.trim_start_matches("file:///").replace('/', "-")).join("shop/web");
+    let server = w.dev.join("site/shop/web.git");
+    let head = run(&server, &["rev-parse", "refs/merge-requests/1/head"]);
+    run(&server, &["update-ref", "-d", "refs/merge-requests/1/head"]);
+    let app = w.open(&other.at);
+    w.ask(&app);
+    app.runtime.send(Event::GetCopy);
+    let v = app.until("not fetched", |v| matches!(v.trouble, Some(HubTrouble::NoCopy { why: Some(_), .. })) && v.getting.is_none());
+    assert!(matches!(v.trouble, Some(HubTrouble::NoCopy { why: Some(why), .. }) if why.contains("merge-requests/1/head")) && !v.copying);
+    assert!(!own.exists());
+    // It was being fetched when the program was stopped: that is no copy.
+    std::fs::create_dir_all(&own).unwrap();
+    run(&own, &["init", "-q"]);
+    run(&own, &["remote", "add", "origin", &format!("{}/shop/web.git", w.address)]);
+    run(&server, &["update-ref", "refs/merge-requests/1/head", &head]);
+    assert_eq!(w.fetch(&app), own.with_file_name("web.worktrees/mr-1"));
 }
 
 #[test]

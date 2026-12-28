@@ -132,7 +132,8 @@ pub enum HubTrouble {
     Denied { address: String },
     Unreachable { address: String, message: String },
     NoRequest,
-    NoCopy { project: String },
+    /// `message`: git tried to fetch it, and couldn't.
+    NoCopy { project: String, message: Option<String> },
     Another { folder: String, project: String },
     Failed { message: String },
 }
@@ -160,13 +161,16 @@ pub struct PaletteItem {
     pub why: Option<RequestWhy>,
 }
 
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum ToastKind {
     End { unread: u32 },
     AllRead,
     Latest,
     Moved,
     Kept,
+    /// The chosen comparison has the same changes, or can't be made.
+    Same,
+    Refused { trouble: Trouble },
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -202,6 +206,8 @@ pub struct Snapshot {
     pub request: Option<RequestItem>,
     /// The one that is being brought here.
     pub getting: Option<RequestItem>,
+    /// Its whole project is on the way.
+    pub copying: bool,
     pub hub_trouble: Option<HubTrouble>,
     /// GitLab hasn't answered everything yet.
     pub asking: bool,
@@ -247,7 +253,7 @@ impl From<&app::HubTrouble> for HubTrouble {
             app::HubTrouble::Denied { address } => HubTrouble::Denied { address },
             app::HubTrouble::Unreachable { address, why } => HubTrouble::Unreachable { address, message: why },
             app::HubTrouble::NoRequest => HubTrouble::NoRequest,
-            app::HubTrouble::NoCopy(r) => HubTrouble::NoCopy { project: r.project.clone() },
+            app::HubTrouble::NoCopy { request, why } => HubTrouble::NoCopy { project: request.project.clone(), message: why },
             app::HubTrouble::Another { folder, request } => HubTrouble::Another { folder, project: request.project.clone() },
             app::HubTrouble::Failed(message) => HubTrouble::Failed { message },
         }
@@ -303,6 +309,14 @@ pub(crate) fn status(s: app::Status) -> FileStatus {
     }
 }
 
+fn trouble(e: &ListError) -> Trouble {
+    match e {
+        ListError::NoFork => Trouble::NoFork,
+        ListError::NoPoint(p) => Trouble::NoPoint { point: p.into() },
+        ListError::Failed(m) => Trouble::Failed { message: m.clone() },
+    }
+}
+
 impl Snapshot {
     pub(crate) fn new(v: &ViewModel, rows_version: u64, palette_version: u64, document: Option<Arc<Document>>) -> Snapshot {
         let (stage, failed) = match &v.phase {
@@ -320,11 +334,7 @@ impl Snapshot {
                 }),
             ),
         };
-        let listing = v.error.as_ref().map(|e| match e {
-            ListError::NoFork => Trouble::NoFork,
-            ListError::NoPoint(p) => Trouble::NoPoint { point: p.into() },
-            ListError::Failed(m) => Trouble::Failed { message: m.clone() },
-        });
+        let listing = v.error.as_ref().map(trouble);
         let repo = v.repo.as_ref();
         Snapshot {
             stage,
@@ -373,6 +383,7 @@ impl Snapshot {
             palette: v.palette.as_ref().map(|p| PaletteState { kind: match p.kind { app::PaletteKind::Files => PaletteKind::Files, app::PaletteKind::Points => PaletteKind::Points, app::PaletteKind::Requests => PaletteKind::Requests }, from: p.from.as_ref().map(Into::into), query: p.query.clone(), version: palette_version }),
             request: v.request.as_ref().map(Into::into),
             getting: v.getting.as_deref().map(Into::into),
+            copying: v.copying,
             hub_trouble: v.trouble.as_ref().map(Into::into),
             asking: v.asking,
             placed_serial: v.placed.as_ref().map_or(0, |p| p.0),
@@ -384,6 +395,8 @@ impl Snapshot {
                 app::Toast::Latest => ToastKind::Latest,
                 app::Toast::Moved => ToastKind::Moved,
                 app::Toast::Kept => ToastKind::Kept,
+                app::Toast::Same => ToastKind::Same,
+                app::Toast::Refused => ToastKind::Refused { trouble: v.refused.as_ref().map_or(Trouble::NoFork, trouble) },
             }),
         }
     }

@@ -31,6 +31,7 @@ held code
 # Only the names are left; a step opens what it goes to.
 key shift+z
 wait
+expect offset 0
 shot fold-all
 key j
 wait
@@ -84,3 +85,29 @@ wait
 expect closed 30,40,50,60,70,80,90
 expect current 1
 shot fold-agent
+# Little is left of a long file: it is at the top of the screen, not where the
+# change was; whole again, everything is where it was.
+key ] ] ]
+until path Tests/OrderFlowTests.swift
+wait
+wheel 700 400 200
+wait
+hold
+key f
+wait
+expect offset 0
+shot fold-short
+key f
+wait
+held code
+key shift+z
+wait
+expect offset 0
+# After another file it is still at the top.
+key [
+wait
+key ]
+until path Tests/OrderFlowTests.swift
+wait
+expect offset 0
+shot fold-short-all

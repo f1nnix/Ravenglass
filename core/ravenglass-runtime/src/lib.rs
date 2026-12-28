@@ -13,7 +13,7 @@ mod store;
 mod watch;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -58,7 +58,8 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// `support`: the folder where reviews are kept.
+    /// `support`: the folder where reviews are kept, and the projects the
+    /// program fetched.
     pub fn start(support: PathBuf, ui: Arc<dyn Ui>) -> Runtime {
         let core = Arc::new(Core::<Ravenglass>::new());
         let (inbox, messages) = mpsc::channel();
@@ -76,7 +77,7 @@ impl Runtime {
                 }
             });
         }
-        let rt = Rt { core: core.clone(), ui, inbox: inbox.clone(), jobs, store: Store::new(support), git: None, watch: None, sleeping: Vec::new(), render: false };
+        let rt = Rt { core: core.clone(), ui, inbox: inbox.clone(), jobs, store: Store::new(support.clone()), support, git: None, watch: None, sleeping: Vec::new(), render: false };
         let thread = spawn("ravenglass-core", libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, move || rt.run(&messages));
         Runtime { core, inbox, thread: Mutex::new(thread) }
     }
@@ -121,6 +122,7 @@ pub(crate) struct Rt {
     inbox: Sender<Msg>,
     jobs: Sender<Job>,
     store: Store,
+    support: PathBuf,
     git: Option<Arc<Git>>,
     watch: Option<(Request<WatchOp>, Option<Watching>)>,
     sleeping: Vec<(Instant, Request<TimeOp>)>,
@@ -212,12 +214,12 @@ impl Rt {
     }
 
     fn git(&mut self, mut request: Request<GitOp>) {
-        let git = self.git.clone();
+        let (git, support) = (self.git.clone(), self.support.clone());
         let inbox = self.inbox.clone();
         let op = request.operation.clone();
-        let waits = matches!(op, GitOp::Place { .. });
+        let waits = matches!(op, GitOp::Place { .. } | GitOp::Copy { .. });
         let job: Job = Box::new(move || {
-            let (out, opened) = catch_unwind(AssertUnwindSafe(|| perform(op.clone(), git))).unwrap_or_else(|_| (failed(&op), None));
+            let (out, opened) = catch_unwind(AssertUnwindSafe(|| perform(op.clone(), git, &support))).unwrap_or_else(|_| (failed(&op), None));
             let _ = inbox.send(Msg::Task(Box::new(move |rt| {
                 if opened.is_some() {
                     rt.watch = None;
@@ -243,20 +245,22 @@ impl Rt {
     }
 }
 
-fn perform(op: GitOp, git: Option<Arc<Git>>) -> (GitOutput, Option<Arc<Git>>) {
+fn perform(op: GitOp, git: Option<Arc<Git>>, support: &Path) -> (GitOutput, Option<Arc<Git>>) {
     if let GitOp::Open { path } = &op {
         return match Git::open(path) {
             Ok((git, repo)) => (GitOutput::Opened(Ok(repo)), Some(Arc::new(git))),
             Err(e) => (GitOutput::Opened(Err(e)), None),
         };
     }
-    // It looks for its repository by itself.
-    if let GitOp::Place { request, folders, beside } = &op {
-        return (GitOutput::Placed(place::place(request, folders, *beside)), None);
+    // These have a repository of their own.
+    match &op {
+        GitOp::Place { request, folders } => return (GitOutput::Placed(place::place(request, folders, support)), None),
+        GitOp::Copy { request, ssh } => return (GitOutput::Placed(place::copy(request, ssh.as_deref(), support)), None),
+        _ => {}
     }
     let Some(git) = git else { return (failed(&op), None) };
     let out = match op {
-        GitOp::Open { .. } | GitOp::Place { .. } => failed(&op),
+        GitOp::Open { .. } | GitOp::Place { .. } | GitOp::Copy { .. } => failed(&op),
         GitOp::Repo => GitOutput::Repo(git.repo()),
         GitOp::List { range } => GitOutput::Listed(git.list(&range).map(Box::new)),
         GitOp::Load { file } => GitOutput::Loaded(Box::new(git.load(&file))),
@@ -277,6 +281,6 @@ fn failed(op: &GitOp) -> GitOutput {
         GitOp::Points => GitOutput::Points(Points::default()),
         GitOp::Resolve { .. } => GitOutput::Resolved(None),
         GitOp::Remotes => GitOutput::Remotes(vec![]),
-        GitOp::Place { .. } => GitOutput::Placed(Err(PlaceError::Failed(why))),
+        GitOp::Place { .. } | GitOp::Copy { .. } => GitOutput::Placed(Err(PlaceError::Failed(why))),
     }
 }

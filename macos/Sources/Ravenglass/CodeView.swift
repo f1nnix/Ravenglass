@@ -210,11 +210,11 @@ final class CodeView: NSView, PageEvents, Styled {
                 return
             }
             if turned.count == 1, let head = turned.first.map({ RowKey(kind: .new, line: Int32($0)) }), let a = old.top(of: head), let b = layout.top(of: head), (-row / 2..<scroll.view - row).contains(CGFloat(a) * row - top) {
-                change(to: layout, (a, b))
+                if opens { change(to: layout, (a, b)) } else { fold(to: layout, (a, b), whole: false) }
                 return
             }
             let here = seen(old).first
-            change(to: layout, pin(old, layout))
+            if opens { change(to: layout, pin(old, layout)) } else { fold(to: layout, pin(old, layout)) }
             if !opens { place = here }
             return
         }
@@ -229,8 +229,16 @@ final class CodeView: NSView, PageEvents, Styled {
             return
         }
         let here = seen(old).first
-        change(to: layout, pin(old, layout))
+        if new.fold, !was.fold { fold(to: layout, pin(old, layout)) } else { change(to: layout, pin(old, layout)) }
         if new.fold { place = here }
+    }
+
+    /// Less is left of the text. The line that is read stays where it is only
+    /// if there is enough above it: what is left never hangs under an empty
+    /// top. With `whole`, a text that fits is seen from its first line.
+    private func fold(to new: Layout, _ pin: (Int, Int)?, whole: Bool = true) {
+        let fits = CGFloat(new.rows) * row <= scroll.view
+        change(to: new, offset: whole && fits ? 0 : max(0, offset(for: new, pin)))
     }
 
     /// The rows on the screen, whole ones, and how far they are from its top.
@@ -265,8 +273,11 @@ final class CodeView: NSView, PageEvents, Styled {
     }
 
     private func change(to new: Layout, _ pin: (Int, Int)?, _ rekey: ((RowKey) -> RowKey?)? = nil, soft: Bool = true) {
-        let offset = pin.map { scroll.offset + CGFloat($0.1 - $0.0) * row } ?? min(scroll.offset, max(0, CGFloat(new.rows) * row + scroll.tail - scroll.view))
-        change(to: new, offset: offset, rekey, soft: soft)
+        change(to: new, offset: offset(for: new, pin), rekey, soft: soft)
+    }
+
+    private func offset(for new: Layout, _ pin: (Int, Int)?) -> CGFloat {
+        pin.map { scroll.offset + CGFloat($0.1 - $0.0) * row } ?? min(scroll.offset, max(0, CGFloat(new.rows) * row + scroll.tail - scroll.view))
     }
 
     /// Puts the new layout under the reader's eyes, everything moving from
@@ -348,7 +359,9 @@ final class CodeView: NSView, PageEvents, Styled {
             to = b - a > 0.7 * scroll.view ? a - 3 * row : a - (0.25 * scroll.view).rounded()
         }
         place = nil
-        to = min(max(to, 0), scroll.limit)
+        // Another file: folded code that fits is seen from its first line.
+        let fits = !soft && (state.fold || !state.closed.isEmpty) && height <= scroll.view
+        to = fits ? 0 : min(max(to, 0), scroll.limit)
         if soft { scroll.glide(to: to) } else { scroll.place(height: height, offset: to) }
     }
 

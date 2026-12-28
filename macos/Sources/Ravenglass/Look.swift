@@ -116,6 +116,12 @@ extension Island.Text {
         set { set("recent", Array(newValue.prefix(12))) }
     }
 
+    /// Copies of projects the user pointed at, so that nobody asks again.
+    static var copies: [String] {
+        get { get("copies") ?? [] }
+        set { set("copies", newValue) }
+    }
+
     /// At GitLab. Their tokens are in the Keychain.
     static var accounts: [AccountItem] {
         get { (get("accounts") as [[String: String]]? ?? []).compactMap { a in a["address"].flatMap { address in a["user"].map { AccountItem(address: address, user: $0) } } } }

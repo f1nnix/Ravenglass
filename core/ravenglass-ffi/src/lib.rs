@@ -84,7 +84,8 @@ struct Held {
 
 #[uniffi::export]
 impl Core {
-    /// `support`: the folder where the reviews are kept.
+    /// `support`: the folder where the reviews are kept, and the projects
+    /// the program fetched.
     #[uniffi::constructor]
     pub fn start(host: Arc<dyn CoreHost>, support: String) -> Arc<Core> {
         static LOG: std::sync::Once = std::sync::Once::new();

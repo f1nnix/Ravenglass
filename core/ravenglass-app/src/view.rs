@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use ravenglass_text::Doc;
 
+use crate::comments::{CommentTrouble, Draft};
 use crate::hub::HubTrouble;
 use crate::model::{Model, PaletteKind, Phase, Reveal, Toast};
 use crate::ops::{Commit, ListError, Range, Repo, Status};
@@ -88,6 +89,25 @@ pub struct OpenView {
     pub again: bool,
     /// Its number among the changed files, from 1; 0: it didn't change.
     pub position: u32,
+    /// It is a file of a merge request.
+    pub takes_comments: bool,
+    /// Lines with a comment that isn't sent; `true`: of the old text.
+    pub drafts: Vec<(bool, u32)>,
+    pub comment: Option<CommentView>,
+}
+
+/// The box a comment is written in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentView {
+    /// Another one has another text.
+    pub id: u64,
+    pub old: bool,
+    pub line: u32,
+    pub text: String,
+    /// In whose name.
+    pub user: String,
+    pub is_sending: bool,
+    pub trouble: Option<CommentTrouble>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +124,13 @@ pub enum PaletteRow {
     File { path: Arc<str>, changed: bool },
     Point(PointRow),
     Request(RequestRow),
+}
+
+fn comment(m: &Model, d: &Draft) -> CommentView {
+    let address = m.saved.request.as_ref().map(|r| r.address.clone()).unwrap_or_default();
+    let user = m.hub.accounts.iter().find(|a| a.address == address).map(|a| a.user.clone()).unwrap_or_default();
+    let unsure = (d.unsure && !d.is_sending).then_some(CommentTrouble::Unsure { address, why: String::new() });
+    CommentView { id: d.id, old: d.old, line: d.line, text: d.text.clone(), user, is_sending: d.is_sending, trouble: d.trouble.clone().or(unsure) }
 }
 
 pub fn view(m: &Model) -> ViewModel {
@@ -142,6 +169,9 @@ pub fn view(m: &Model) -> ViewModel {
                 read: m.read.contains_key(&*o.path),
                 again: m.again.contains(&*o.path),
                 position: m.position(),
+                takes_comments: o.doc.as_ref().is_some_and(|d| m.takes_comments(&o.path, d)),
+                drafts: m.saved.drafts.iter().filter(|d| *d.path == *o.path && !d.text.trim().is_empty()).map(|d| (d.old, d.line)).collect(),
+                comment: m.saved.drafts.iter().find(|d| Some(d.id) == m.writing && *d.path == *o.path).map(|d| comment(m, d)),
             }
         }),
         reveal: m.reveal,

@@ -82,6 +82,20 @@ enum RangeWords {
         }
     }
 
+    static func trouble(_ t: CommentTrouble) -> String {
+        switch t {
+        case let .noAccount(address): tr("You are signed out of %@", GitLab.host(address))
+        case let .denied(address): tr("%@ doesn’t accept the token", GitLab.host(address))
+        case let .readOnly(address): tr("Your token for %@ can only read. To comment, it needs the scope api", GitLab.host(address))
+        case let .unreachable(address, message): tr("%@ can’t be reached. %@", GitLab.host(address), message)
+        case let .unsure(address, message): tr("The comment was sent, but %@ didn’t answer. It may be there already: look before you send it again.", GitLab.host(address)) + (message.isEmpty ? "" : " " + message)
+        case .noRequest: tr("There is no such merge request, or your account can’t see it")
+        case .noVersion: tr("This folder isn’t at any version of the merge request that GitLab knows")
+        case .notThere: tr("This line isn’t in the merge request, only in this folder")
+        case let .refused(message): tr("The comment wasn’t sent. %@", message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
     static func trouble(_ t: Trouble, _ path: String) -> String {
         switch t {
         case .noGit: tr("Git isn’t installed. Apple’s command line tools have it.")

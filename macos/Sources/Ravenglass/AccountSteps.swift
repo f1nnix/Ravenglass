@@ -90,7 +90,7 @@ import RavenglassRust
             case .nothing: return (tr("Address of GitLab"), nil, [], tr("Such as gitlab.example.com"))
             }
         case let .token(a):
-            let host = GitLab.host(a), about = tr("The token needs the scope read_api. It is kept in the Keychain of this Mac and sent only to %@.", host)
+            let host = GitLab.host(a), about = tr("The token needs the scope api; read_api is enough to read without commenting. It is kept in the Keychain of this Mac and sent only to %@.", host)
             guard typed.isEmpty else { return (tr("Access token"), host, [line("arrow.right", tr("Sign In"), "") { [weak self] in self?.signIn(a) }], about) }
             return (tr("Access token"), host, [line("safari", tr("Create a Token in the Browser…"), "") { GitLab.tokenPage(a).map { AppDelegate.shared.openLink($0) } }], about)
         }
@@ -142,7 +142,7 @@ import RavenglassRust
     private static func words(_ r: GitLab.Refusal, _ host: String) -> String {
         switch r {
         case .token: tr("%@ doesn’t accept this token", host)
-        case .scope: tr("This token can’t read merge requests: it needs the scope read_api")
+        case .scope: tr("This token can’t read merge requests: it needs the scope api or read_api")
         case .notGitLab: tr("There is no GitLab at %@", host)
         case let .unreachable(why): tr("%@ can’t be reached. %@", host, why)
         }

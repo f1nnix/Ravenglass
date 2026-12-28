@@ -30,6 +30,8 @@ struct Shell {
     /// Questions to GitLab, and a request that is being brought here.
     asked: Vec<Request<WebOp>>,
     placing: Vec<Request<GitOp>>,
+    /// Lines that are looked for in a merge request.
+    spotting: Vec<Request<GitOp>>,
 }
 
 fn files(list: &[(&'static str, &str)]) -> Files {
@@ -42,7 +44,7 @@ fn id(text: &str) -> String {
 
 impl Shell {
     fn new(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
-        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![] }
+        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![] }
     }
 
     fn opened(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
@@ -68,6 +70,7 @@ impl Shell {
                 Effect::Render(_) => {}
                 Effect::Git(r) if self.hold && matches!(r.operation, GitOp::Load { .. }) => self.held.push(r),
                 Effect::Git(r) if matches!(r.operation, GitOp::Place { .. } | GitOp::Copy { .. }) => self.placing.push(r),
+                Effect::Git(r) if matches!(r.operation, GitOp::Spot { .. }) => self.spotting.push(r),
                 Effect::Git(r) => self.git(r),
                 Effect::Web(r) => self.asked.push(r),
                 Effect::Watch(r) => self.watch = Some(r),
@@ -115,7 +118,7 @@ impl Shell {
             GitOp::Points => GitOutput::Points(Points { main: Some("main".into()), commits: vec![Commit { id: "h1".into(), subject: "one".into(), ..Commit::default() }], own: 1, ..Points::default() }),
             GitOp::Resolve { .. } => GitOutput::Resolved(None),
             GitOp::Remotes => GitOutput::Remotes(vec![Remote { name: "origin".into(), url: "git@g.test:shop/web.git".into() }]),
-            GitOp::Place { .. } | GitOp::Copy { .. } => unreachable!(),
+            GitOp::Place { .. } | GitOp::Copy { .. } | GitOp::Spot { .. } => unreachable!(),
         };
         let more = self.core.resolve(&mut r, out).unwrap();
         self.run(more);
@@ -176,7 +179,7 @@ impl Shell {
     fn answer(&mut self, what: &str, status: u16, body: &str) {
         let i = self.asked.iter().position(|r| r.operation.path.contains(what)).unwrap_or_else(|| panic!("nobody asked {what}"));
         let mut r = self.asked.remove(i);
-        let more = self.core.resolve(&mut r, WebAnswer { status, body: body.into(), trouble: None }).unwrap();
+        let more = self.core.resolve(&mut r, WebAnswer { status, body: body.into(), never_left: status == 0 && body == "no way", ..WebAnswer::default() }).unwrap();
         self.run(more);
     }
 
@@ -710,4 +713,180 @@ fn a_choice_that_changes_nothing_on_the_screen_is_answered() {
     s.send(Event::Open { path: "/r".into(), range: None });
     s.send(Event::SetRange(Range::new(gone, Point::Now)));
     assert_eq!((s.view().phase, said(&s)), (Phase::Proposal, Some(Toast::Refused)));
+}
+
+/// Reading a merge request, signed in to its server.
+fn in_request(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
+    let mut s = Shell::new(main, disk);
+    let request = crate::Request { address: "https://g.test".into(), project: "shop/web".into(), number: 1, is_open: true, ..crate::Request::default() };
+    let mut saved = saved::Saved { root: "/r".into(), request: Some(request), ..saved::Saved::default() };
+    saved.put(saved::Review::new(Some("fix".into()), Range::new(Point::Fork, Point::Now)));
+    s.kept.insert("/r".into(), serde_json::to_string(&saved).unwrap());
+    s.send(Event::Accounts(vec![Account { address: "https://g.test".into(), user: "ann".into() }]));
+    s.send(Event::Open { path: "/r".into(), range: None });
+    s
+}
+
+const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn versions() -> String {
+    format!(r#"[{{"id":5,"head_commit_sha":"{COMMIT}","base_commit_sha":"{COMMIT}","start_commit_sha":"{COMMIT}"}}]"#)
+}
+
+impl Shell {
+    fn spotted(&mut self, result: Result<(Option<u32>, Option<u32>), SpotError>) {
+        let mut r = self.spotting.remove(0);
+        let GitOp::Spot { versions, at } = &r.operation else { panic!() };
+        let (version, path) = (versions[0].clone(), at.path.to_string());
+        let result = result.map(|(old_line, new_line)| Spot { version, old_path: path.clone(), new_path: path, old_line, new_line });
+        let more = self.core.resolve(&mut r, GitOutput::Spot(result)).unwrap();
+        self.run(more);
+    }
+
+    fn comment(&self) -> Option<CommentView> {
+        self.view().open.and_then(|o| o.comment)
+    }
+
+    fn drafts(&self) -> Vec<(bool, u32)> {
+        self.view().open.map(|o| o.drafts).unwrap_or_default()
+    }
+
+    /// What is on its way to GitLab.
+    fn posted(&self) -> Vec<serde_json::Value> {
+        self.asked.iter().filter_map(|r| serde_json::from_str(r.operation.body.as_ref()?).ok()).collect()
+    }
+}
+
+#[test]
+fn a_comment_goes_to_its_line_of_the_request() {
+    let mut s = in_request(&[("a.rs", "1\n2\n3\n")], &[("a.rs", "1\ntwo\n3\n")]);
+    assert!(s.view().open.unwrap().takes_comments);
+    s.send(Event::Comment { old: false, line: 1 });
+    let c = s.comment().unwrap();
+    assert_eq!((c.old, c.line, &*c.user, &*c.text, c.is_sending), (false, 1, "ann", "", false));
+    // Nothing to send: nothing is sent.
+    s.send(Event::TypeComment(" \n".into()));
+    s.send(Event::SendComment);
+    assert!(!s.comment().unwrap().is_sending);
+    // Sent before it is known where it goes: it goes as soon as that is.
+    s.send(Event::TypeComment("Why \"two\"?".into()));
+    s.send(Event::SendComment);
+    s.send(Event::SendComment);
+    s.answer("merge_requests/1/versions", 200, &versions());
+    assert!(s.comment().unwrap().is_sending && s.posted().is_empty());
+    s.spotted(Ok((None, Some(2))));
+    let sent = s.posted();
+    assert_eq!((sent.len(), sent[0]["body"].as_str()), (1, Some("Why \"two\"?")));
+    assert_eq!(sent[0]["position"], serde_json::json!({ "position_type": "text", "base_sha": COMMIT, "start_sha": COMMIT, "head_sha": COMMIT, "old_path": "a.rs", "new_path": "a.rs", "new_line": 2 }));
+    // On its way it isn't changed, and not sent once more.
+    s.send(Event::TypeComment("else".into()));
+    s.send(Event::SendComment);
+    assert_eq!((s.posted().len(), &*s.comment().unwrap().text), (1, "Why \"two\"?"));
+    s.answer("merge_requests/1/discussions", 201, "{}");
+    assert_eq!((s.comment(), s.drafts(), s.view().toast.map(|t| t.1)), (None, vec![], Some(Toast::Commented)));
+}
+
+#[test]
+fn what_was_typed_is_kept_till_it_is_sent() {
+    let mut s = in_request(&[("a.rs", &lines(0..20)), ("b.rs", "1\n")], &[("a.rs", &edited(&[4, 9])), ("b.rs", "2\n")]);
+    s.send(Event::Comment { old: false, line: 4 });
+    s.send(Event::TypeComment("first".into()));
+    // Another line: this box closes, and its line has a mark.
+    s.send(Event::Comment { old: false, line: 9 });
+    assert_eq!((s.drafts(), s.comment().unwrap().line, s.comment().unwrap().text), (vec![(false, 4)], 9, String::new()));
+    s.send(Event::CloseComment);
+    assert_eq!((s.drafts(), s.comment()), (vec![(false, 4)], None));
+    // The agent writes above it: it goes along with its line.
+    s.write("a.rs", Some(&format!("new\n{}", edited(&[4, 9]))));
+    assert_eq!(s.drafts(), [(false, 5)]);
+    // Another file, and back.
+    s.send(Event::Select("b.rs".into()));
+    assert_eq!((s.drafts(), s.comment()), (vec![], None));
+    s.send(Event::Select("a.rs".into()));
+    s.send(Event::Comment { old: false, line: 5 });
+    assert_eq!(s.comment().unwrap().text, "first");
+    s.wake();
+    s.send(Event::Quitting);
+    // The next time; the file has changed meanwhile.
+    s.disk.insert("a.rs", format!("1\n2\nnew\n{}", edited(&[4, 9])));
+    s.send(Event::Open { path: "/r".into(), range: None });
+    assert_eq!((s.drafts(), s.comment()), (vec![(false, 7)], None));
+    // Nothing is left of it when the text is deleted.
+    s.send(Event::Comment { old: false, line: 7 });
+    s.send(Event::TypeComment(String::new()));
+    s.send(Event::CloseComment);
+    s.send(Event::Comment { old: false, line: 7 });
+    assert_eq!((s.drafts(), s.comment().unwrap().text), (vec![], String::new()));
+}
+
+#[test]
+fn a_comment_on_a_line_that_was_taken_away_shows_it() {
+    let mut s = in_request(&[("a.rs", "1\n2\n3\n")], &[("a.rs", "1\n3\n")]);
+    s.send(Event::Comment { old: true, line: 1 });
+    assert_eq!((s.view().open.unwrap().old.into_iter().collect::<Vec<_>>(), s.comment().map(|c| (c.old, c.line))), (vec![0], Some((true, 1))));
+    s.answer("versions", 200, &versions());
+    s.spotted(Ok((Some(2), None)));
+    s.send(Event::TypeComment("It was needed".into()));
+    s.send(Event::SendComment);
+    assert_eq!((&s.posted()[0]["position"]["old_line"], s.posted()[0]["position"].get("new_line")), (&serde_json::json!(2), None));
+}
+
+#[test]
+fn a_comment_that_did_not_arrive_says_why() {
+    let mut s = in_request(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
+    let trouble = |s: &Shell| s.comment().and_then(|c| c.trouble);
+    let address = || "https://g.test".to_string();
+    s.send(Event::Comment { old: false, line: 0 });
+    s.send(Event::TypeComment("no".into()));
+    s.answer("versions", 200, &versions());
+    s.spotted(Err(SpotError::NotThere));
+    assert_eq!(trouble(&s), Some(CommentTrouble::NotThere));
+    // Asked for again, it is looked for again.
+    s.send(Event::SendComment);
+    s.answer("versions", 502, "");
+    assert_eq!((trouble(&s), s.comment().unwrap().is_sending), (Some(CommentTrouble::Unreachable { address: address(), why: "HTTP 502".into() }), false));
+    s.send(Event::SendComment);
+    s.answer("versions", 200, &versions());
+    s.spotted(Ok((Some(1), Some(1))));
+    // The token is only for reading; the text stays.
+    s.answer("discussions", 403, r#"{"error":"insufficient_scope","error_description":"more is needed"}"#);
+    assert_eq!((trouble(&s), &*s.comment().unwrap().text), (Some(CommentTrouble::ReadOnly { address: address() }), "no"));
+    s.send(Event::SendComment);
+    s.answer("discussions", 400, r#"{"message":"400 Bad request - Note {:line_code=>[\"can't be blank\"]}"}"#);
+    assert!(matches!(trouble(&s), Some(CommentTrouble::Refused(why)) if why.contains("line_code")));
+    // A yes that isn't GitLab's own.
+    s.send(Event::SendComment);
+    s.answer("discussions", 200, "<html>");
+    assert_eq!(trouble(&s), Some(CommentTrouble::Refused("HTTP 200".into())));
+    // There is no network: it hasn't gone anywhere.
+    s.send(Event::SendComment);
+    s.answer("discussions", 0, "no way");
+    assert!(matches!(trouble(&s), Some(CommentTrouble::Unreachable { .. })));
+    // No answer: it may be there, and that is still so after a restart.
+    s.send(Event::SendComment);
+    s.send(Event::Select("b.rs".into()));
+    s.answer("discussions", 504, "");
+    assert_eq!(s.view().toast.map(|t| t.1), Some(Toast::NotSent));
+    s.send(Event::Quitting);
+    s.send(Event::Open { path: "/r".into(), range: None });
+    s.send(Event::Select("a.rs".into()));
+    s.send(Event::Comment { old: false, line: 0 });
+    assert!(matches!(trouble(&s), Some(CommentTrouble::Unsure { .. })));
+    // Signed out.
+    s.send(Event::Accounts(vec![]));
+    s.asked.clear();
+    s.send(Event::Comment { old: false, line: 0 });
+    assert_eq!((trouble(&s), s.asked.len()), (Some(CommentTrouble::NoAccount { address: address() }), 0));
+}
+
+#[test]
+fn only_a_merge_request_takes_comments() {
+    let mut s = Shell::reading(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    s.send(Event::Comment { old: false, line: 0 });
+    assert_eq!((s.view().open.unwrap().takes_comments, s.comment()), (false, None));
+    let mut s = in_request(&[("a.rs", "1\n"), ("same.rs", "1\n")], &[("a.rs", "2\n"), ("same.rs", "1\n")]);
+    s.send(Event::ShowAll(true));
+    s.send(Event::Select("same.rs".into()));
+    s.send(Event::Comment { old: false, line: 0 });
+    assert_eq!((s.view().open.unwrap().takes_comments, s.comment()), (false, None));
 }

@@ -89,6 +89,49 @@ pub struct OpenItem {
     pub read: bool,
     pub again: bool,
     pub position: u32,
+    /// Its lines can be commented on.
+    pub takes_comments: bool,
+    /// Lines with a comment that isn't sent.
+    pub drafts: Vec<LineItem>,
+    pub comment: Option<CommentItem>,
+}
+
+/// A line of the open file; `old`: of its old text.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LineItem {
+    pub old: bool,
+    pub line: u32,
+}
+
+/// The box a comment is written in.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct CommentItem {
+    /// Take `text` when this changes: until then the box knows better.
+    pub id: u64,
+    pub at: LineItem,
+    pub text: String,
+    /// In whose name.
+    pub user: String,
+    pub is_sending: bool,
+    pub trouble: Option<CommentTrouble>,
+}
+
+/// Why a comment isn't at GitLab.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum CommentTrouble {
+    NoAccount { address: String },
+    Denied { address: String },
+    /// The token may only read.
+    ReadOnly { address: String },
+    /// Nothing was sent.
+    Unreachable { address: String, message: String },
+    /// It was, and there was no answer.
+    Unsure { address: String, message: String },
+    NoRequest,
+    NoVersion,
+    NotThere,
+    /// What GitLab or git said.
+    Refused { message: String },
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq)]
@@ -171,6 +214,8 @@ pub enum ToastKind {
     /// The chosen comparison has the same changes, or can't be made.
     Same,
     Refused { trouble: Trouble },
+    Commented,
+    NotSent,
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -258,6 +303,24 @@ impl From<&app::HubTrouble> for HubTrouble {
             app::HubTrouble::Another { folder, request } => HubTrouble::Another { folder, project: request.project.clone() },
             app::HubTrouble::Failed(message) => HubTrouble::Failed { message },
         }
+    }
+}
+
+impl From<&app::CommentView> for CommentItem {
+    fn from(c: &app::CommentView) -> CommentItem {
+        use app::CommentTrouble as T;
+        let trouble = c.trouble.clone().map(|t| match t {
+            T::NoAccount { address } => CommentTrouble::NoAccount { address },
+            T::Denied { address } => CommentTrouble::Denied { address },
+            T::ReadOnly { address } => CommentTrouble::ReadOnly { address },
+            T::Unreachable { address, why } => CommentTrouble::Unreachable { address, message: why },
+            T::Unsure { address, why } => CommentTrouble::Unsure { address, message: why },
+            T::NoRequest => CommentTrouble::NoRequest,
+            T::NoVersion => CommentTrouble::NoVersion,
+            T::NotThere => CommentTrouble::NotThere,
+            T::Refused(message) => CommentTrouble::Refused { message },
+        });
+        CommentItem { id: c.id, at: LineItem { old: c.old, line: c.line }, text: c.text.clone(), user: c.user.clone(), is_sending: c.is_sending, trouble }
     }
 }
 
@@ -374,6 +437,9 @@ impl Snapshot {
                 read: o.read,
                 again: o.again,
                 position: o.position,
+                takes_comments: o.takes_comments,
+                drafts: o.drafts.iter().map(|d| LineItem { old: d.0, line: d.1 }).collect(),
+                comment: o.comment.as_ref().map(Into::into),
             }),
             reveal_serial: v.reveal.serial,
             reveal: match v.reveal.target {
@@ -399,6 +465,8 @@ impl Snapshot {
                 app::Toast::Kept => ToastKind::Kept,
                 app::Toast::Same => ToastKind::Same,
                 app::Toast::Refused => ToastKind::Refused { trouble: v.refused.as_ref().map_or(Trouble::NoFork, trouble) },
+                app::Toast::Commented => ToastKind::Commented,
+                app::Toast::NotSent => ToastKind::NotSent,
             }),
         }
     }

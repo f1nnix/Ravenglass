@@ -76,7 +76,7 @@ impl Git {
     }
 
     /// Reads `git diff --raw -z`.
-    fn changes(&self, raw: &[u8], tree: &str, now: bool) -> Answer<Vec<Change>> {
+    pub(crate) fn changes(&self, raw: &[u8], tree: &str, now: bool) -> Answer<Vec<Change>> {
         let mut out: Vec<Change> = Vec::new();
         let mut unmerged = Vec::new();
         let mut parts = raw.split(|b| *b == 0).map(|p| String::from_utf8_lossy(p));

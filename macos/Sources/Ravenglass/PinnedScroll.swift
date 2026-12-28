@@ -20,6 +20,9 @@ final class PinnedScroll: NSScrollView {
     /// It moved by the user's hand; a glide that was under way is over.
     var onHand: (() -> Void)?
     var onSettle: (() -> Void)?
+    /// The content has another place in the page: what stands on the page
+    /// beside it has to follow.
+    var onPut: (() -> Void)?
 
     private var isPlacing = false
     private var isLive = false
@@ -107,6 +110,7 @@ final class PinnedScroll: NSScrollView {
             // Never too short on the way, or the system scrolls by itself.
             page.setFrameSize(NSSize(width: width, height: max(need, page.frame.height)))
             content.position.y = above
+            onPut?()
             contentView.setBoundsOrigin(NSPoint(x: 0, y: top))
             page.setFrameSize(NSSize(width: width, height: need))
             reflectScrolledClipView(contentView)

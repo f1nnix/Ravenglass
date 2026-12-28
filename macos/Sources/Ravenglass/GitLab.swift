@@ -68,32 +68,46 @@ final class GitLab: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     // ----- asking -------------------------------------------------------------------
 
     /// What the core asks, in the name of the account there.
-    func ask(_ address: String, _ path: String) -> WebReply {
-        guard let token = Tokens.token(address) else { return WebReply(status: 401, body: Data(), trouble: nil) }
-        return ask(address, path, token: token)
+    func ask(_ address: String, _ path: String, body: String?) -> WebReply {
+        guard let token = Tokens.token(address) else { return WebReply(status: 401, body: Data(), trouble: nil, neverLeft: true) }
+        return ask(address, path, token: token, body: body)
     }
 
-    /// Waits for the answer: never on the main thread.
-    func ask(_ address: String, _ path: String, token: String?) -> WebReply {
-        guard let url = URL(string: "\(address)/api/v4/\(path)") else { return WebReply(status: 0, body: Data(), trouble: address) }
+    /// Waits for the answer: never on the main thread. A `body` is sent, and
+    /// only once: without an answer nobody knows whether it has arrived.
+    func ask(_ address: String, _ path: String, token: String?, body: String? = nil) -> WebReply {
+        guard let url = URL(string: "\(address)/api/v4/\(path)") else { return WebReply(status: 0, body: Data(), trouble: address, neverLeft: true) }
         var r = URLRequest(url: url)
         if let token { r.setValue(token, forHTTPHeaderField: "PRIVATE-TOKEN") }
         r.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            (r.httpMethod, r.httpBody) = ("POST", Data(body.utf8))
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var reply = WebReply(status: 0, body: Data(), trouble: nil)
+        nonisolated(unsafe) var reply = WebReply(status: 0, body: Data(), trouble: nil, neverLeft: false)
         session.dataTask(with: r) { data, response, error in
-            reply = WebReply(status: UInt16(clamping: (response as? HTTPURLResponse)?.statusCode ?? 0), body: data ?? Data(), trouble: error?.localizedDescription)
+            reply = WebReply(status: UInt16(clamping: (response as? HTTPURLResponse)?.statusCode ?? 0), body: data ?? Data(), trouble: error?.localizedDescription,
+                             neverLeft: (error as? URLError).map { Self.noWay.contains($0.code) } ?? false)
             done.signal()
         }.resume()
         done.wait()
         return reply
     }
 
+    /// The connection was never made. After any other error what was sent may
+    /// have arrived.
+    private static let noWay: Set<URLError.Code> = [
+        .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .appTransportSecurityRequiresSecureConnection,
+        .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected, .clientCertificateRequired,
+    ]
+
     /// The token would go along to where the answer points: only within the
-    /// same server.
+    /// same server. What is sent goes nowhere else: on the way it would turn
+    /// into a question, and the answer to that would be taken for a yes.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let (from, to) = (task.originalRequest?.url, request.url)
-        completionHandler(from?.scheme == to?.scheme && from?.host() == to?.host() && from?.port == to?.port ? request : nil)
+        completionHandler(task.originalRequest?.httpMethod != "POST" && from?.scheme == to?.scheme && from?.host() == to?.host() && from?.port == to?.port ? request : nil)
     }
 
     // ----- signing in ---------------------------------------------------------------
@@ -121,7 +135,7 @@ final class GitLab: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
 
     /// Where the user makes a token, filled in.
-    static func tokenPage(_ address: String) -> URL? { URL(string: "\(address)/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=read_api") }
+    static func tokenPage(_ address: String) -> URL? { URL(string: "\(address)/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=api") }
 
     enum Refusal: Error, Equatable {
         case token, scope, notGitLab

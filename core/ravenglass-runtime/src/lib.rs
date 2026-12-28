@@ -9,6 +9,7 @@ pub mod git;
 mod list;
 mod place;
 mod range;
+mod spot;
 mod store;
 mod watch;
 
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crux_core::{Core, Request};
 use parking_lot::Mutex;
-use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, PlaceError, Points, Ravenglass, StoreOp, TimeOp, ViewModel, WatchOp, WebAnswer, WebOp};
+use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, PlaceError, Points, Ravenglass, SpotError, StoreOp, TimeOp, ViewModel, WatchOp, WebAnswer, WebOp};
 
 use crate::git::Git;
 use crate::store::Store;
@@ -267,6 +268,7 @@ fn perform(op: GitOp, git: Option<Arc<Git>>, support: &Path) -> (GitOutput, Opti
         GitOp::Points => GitOutput::Points(git.points()),
         GitOp::Resolve { rev } => GitOutput::Resolved(git.commit(&rev)),
         GitOp::Remotes => GitOutput::Remotes(git.remotes()),
+        GitOp::Spot { versions, at } => GitOutput::Spot(git.spot(&versions, &at)),
     };
     (out, None)
 }
@@ -282,5 +284,6 @@ fn failed(op: &GitOp) -> GitOutput {
         GitOp::Resolve { .. } => GitOutput::Resolved(None),
         GitOp::Remotes => GitOutput::Remotes(vec![]),
         GitOp::Place { .. } | GitOp::Copy { .. } => GitOutput::Placed(Err(PlaceError::Failed(why))),
+        GitOp::Spot { .. } => GitOutput::Spot(Err(SpotError::Failed(why))),
     }
 }

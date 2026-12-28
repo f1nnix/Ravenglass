@@ -20,6 +20,6 @@ final class GitLabTests: XCTestCase {
     func testAServerIsCalledByItsHost() {
         XCTAssertEqual(GitLab.host("https://gitlab.example.com"), "gitlab.example.com")
         XCTAssertEqual(GitLab.host("https://example.com:8443/gitlab"), "example.com:8443/gitlab")
-        XCTAssertEqual(GitLab.tokenPage("https://gitlab.example.com")?.absoluteString, "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=read_api")
+        XCTAssertEqual(GitLab.tokenPage("https://gitlab.example.com")?.absoluteString, "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=api")
     }
 }

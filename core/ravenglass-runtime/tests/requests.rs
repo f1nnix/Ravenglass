@@ -16,9 +16,9 @@ use ravenglass_runtime::{Runtime, Ui};
 const AT: &str = "https://127.0.0.1:1";
 
 /// Answers by the beginning of what is asked, the longest one that fits;
-/// anything else isn't there.
+/// anything else isn't there. What was sent to it is kept.
 #[derive(Default)]
-struct GitLab(Mutex<BTreeMap<String, (u16, String)>>);
+struct GitLab(Mutex<BTreeMap<String, (u16, String)>>, Mutex<Vec<String>>);
 
 struct Shell(Arc<GitLab>, String);
 
@@ -27,8 +27,9 @@ impl Ui for Shell {
 
     fn web(&self, op: &WebOp) -> WebAnswer {
         assert_eq!(op.address, self.1);
+        self.0.1.lock().extend(op.body.clone());
         let (status, body) = self.0.0.lock().iter().rev().find(|a| op.path.starts_with(a.0)).map_or((404, "{}".into()), |a| a.1.clone());
-        WebAnswer { status, body: body.into(), trouble: None }
+        WebAnswer { status, body: body.into(), ..WebAnswer::default() }
     }
 }
 
@@ -342,4 +343,69 @@ fn trouble_is_said() {
     assert!(!w.made().exists());
     app.runtime.send(Event::Accounts(vec![]));
     app.until("nobody", |v| v.trouble == Some(HubTrouble::NoAccount));
+}
+
+/// The numbers of a line on the screen, old and new.
+fn spot(at: &Path, versions: &[Version], file: &Change, old: bool, line: u32) -> Result<(Option<u32>, Option<u32>, String), SpotError> {
+    let git = ravenglass_runtime::git::Git::open(at.to_str().unwrap()).unwrap().0;
+    let doc = git.load(&Wanted { path: file.path.clone(), change: Some(file.clone()), before: None }).doc;
+    let s = git.spot(versions, &Where { path: file.path.clone(), old_path: file.old_path.clone(), old, line, doc })?;
+    Ok((s.old_line, s.new_line, format!("{} {}", s.old_path, s.new_path)))
+}
+
+#[test]
+fn a_line_on_the_screen_is_found_in_the_request() {
+    let r = Repository::new(&[("a.rs", "1\n2\n3\n4\n5\n6\n"), ("gone.rs", "x\ny\n"), ("same.rs", "1\n"), ("was.rs", "a\nb\nc\nd\n")]);
+    let base = r.git("rev-parse HEAD");
+    r.git("switch -qc cards");
+    r.git("rm -q gone.rs");
+    r.git("mv was.rs now.rs");
+    let head = r.commit("cards", &[("a.rs", "1\ntwo\nmore\n3\n5\n6\n"), ("new.rs", "n\n"), ("now.rs", "a\nb\nC\nd\n")]);
+    let version = |head: &str| Version { head: head.into(), base: base.clone(), start: base.clone() };
+    let versions = [version(&"f".repeat(40)), version(&head), version(&base)];
+    // Settings that would number the lines otherwise.
+    r.git("config diff.interHunkContext 9");
+    r.git("config diff.algorithm patience");
+    let of = |path: &str, old: bool, line: u32| {
+        let list = r.list(Point::Rev(base.clone()), Point::Now);
+        let file = list.changes.iter().find(|c| *c.path == *path).expect("a changed file").clone();
+        spot(&r.at, &versions, &file, old, line)
+    };
+    let a = |old, new| Ok((old, new, "a.rs a.rs".to_string()));
+    assert_eq!([0, 1, 2, 3, 4, 5].map(|l| of("a.rs", false, l)), [a(Some(1), Some(1)), a(None, Some(2)), a(None, Some(3)), a(Some(3), Some(4)), a(Some(5), Some(5)), a(Some(6), Some(6))]);
+    assert_eq!([1, 3, 4].map(|l| of("a.rs", true, l)), [a(Some(2), None), a(Some(4), None), a(Some(5), Some(5))]);
+    assert_eq!(of("new.rs", false, 0), Ok((None, Some(1), "new.rs new.rs".into())));
+    assert_eq!(of("gone.rs", true, 1), Ok((Some(2), None, "gone.rs gone.rs".into())));
+    assert_eq!((of("now.rs", false, 2), of("now.rs", false, 3)), (Ok((None, Some(3), "was.rs now.rs".into())), Ok((Some(4), Some(4), "was.rs now.rs".into()))));
+    // Something of the user's own over it: their lines aren't in the request,
+    // the others are where they were.
+    r.write("a.rs", "0\n1\ntwo\nmore\nmine\n3\n5\n6\n");
+    r.write("same.rs", "2\n");
+    r.commit("mine", &[]);
+    r.write("other.rs", "o\n");
+    assert_eq!((of("a.rs", false, 2), of("a.rs", false, 7)), (a(None, Some(2)), a(Some(6), Some(6))));
+    for (path, line) in [("a.rs", 0), ("a.rs", 4), ("same.rs", 0), ("other.rs", 0)] {
+        assert_eq!(of(path, false, line), Err(SpotError::NotThere), "{path} {line}");
+    }
+    let list = r.list(Point::Rev(base.clone()), Point::Now);
+    assert_eq!(spot(&r.at, &versions[..1], &list.changes[0], false, 0), Err(SpotError::NoVersion));
+}
+
+#[test]
+fn a_comment_is_sent_from_the_folder_of_the_request() {
+    let w = World::new();
+    let app = w.open(&w.web.at);
+    let at = w.get(&app);
+    let (head, base) = (run(&at, &["rev-parse", "HEAD"]), w.web.git("rev-parse main"));
+    w.say("projects/shop%2Fweb/merge_requests/1/versions", 200, &format!(r#"[{{"id":1,"head_commit_sha":"{head}","base_commit_sha":"{base}","start_commit_sha":"{base}"}}]"#));
+    w.say("projects/shop%2Fweb/merge_requests/1/discussions", 201, "{}");
+    let there = w.open(&at);
+    there.until("the review", |v| v.open.as_ref().is_some_and(|o| o.takes_comments));
+    there.runtime.send(Event::Comment { old: false, line: 1 });
+    there.runtime.send(Event::TypeComment("Why?".into()));
+    there.runtime.send(Event::SendComment);
+    there.until("it is sent", |v| v.toast.is_some_and(|t| t.1 == Toast::Commented) && v.open.as_ref().is_some_and(|o| o.comment.is_none()));
+    let sent = w.gitlab.1.lock().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(r#""new_line":2"#) && sent[0].contains(&head) && !sent[0].contains("old_line"), "{sent:?}");
 }

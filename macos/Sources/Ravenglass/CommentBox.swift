@@ -1,0 +1,213 @@
+// The box a comment on a line is written in. It stands in the column of the
+// code, under its line, and makes room for itself there, so it covers
+// nothing. What is in it is the core's: here it is only typed.
+
+import AppKit
+import Islands
+import RavenglassRust
+
+final class CommentBox: NSView, Styled {
+    var onType: (String) -> Void = { _ in }
+    var onSend: () -> Void = {}
+    var onClose: () -> Void = {}
+    var onRemedy: (CommentTrouble) -> Void = { _ in }
+    /// It needs another height.
+    var onGrow: () -> Void = {}
+
+    private(set) var item: CommentItem?
+    private let text = CommentText(), scroll = CommentScroll()
+    private let hint = Label("", .row, { $0.faint }), note = Label("", .small, rows: 4)
+    private let send = FilledButton(tr("Send")), close = WordButton(tr("Close")), remedy = WordButton("")
+
+    private let x = Island.Page.blockX, y = Island.Page.blockY
+    private var line: CGFloat { text.layoutManager?.defaultLineHeight(for: Island.Text.row.font) ?? 16 }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = Island.Radius.block
+        layer?.borderWidth = Island.Stroke.line
+        scroll.documentView = text
+        for v in [scroll, hint, note, remedy, close, send] as [NSView] { addSubview(v) }
+        close.toolTip = "\(tr("Close"))  esc"
+        send.toolTip = "\(tr("Send"))  ⌘↩"
+        text.delegate = self
+        text.onSend = { [weak self] in self?.press() }
+        text.onClose = { [weak self] in self?.onClose() }
+        send.onPress = { [weak self] in self?.press() }
+        close.onPress = { [weak self] in self?.onClose() }
+        remedy.onPress = { [weak self] in if let t = self?.item?.trouble { self?.onRemedy(t) } }
+        restyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func restyle() {
+        layer?.backgroundColor = Look.now.host
+        layer?.borderColor = Look.now.line
+        (text.textColor, text.insertionPointColor) = (Look.now.text.ns, Look.now.accent.ns)
+        text.selectedTextAttributes = [.backgroundColor: Look.now.selection.ns]
+    }
+
+    var hasFocus: Bool { window?.firstResponder === text }
+    func focus() { window?.makeFirstResponder(text) }
+
+    /// What is typed, and what is said about it.
+    var typed: String { text.string }
+    var hinted: String { hint.isHidden ? "" : hint.stringValue }
+    var says: String { note.stringValue }
+
+    func show(_ c: CommentItem) {
+        let was = item
+        item = c
+        if was?.id != c.id {
+            text.string = c.text
+            text.undoManager?.removeAllActions()
+            text.setSelectedRange(NSRange(location: (c.text as NSString).length, length: 0))
+        }
+        hint.stringValue = c.user.isEmpty ? tr("Comment") : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
+        text.setAccessibilityLabel(hint.stringValue)
+        text.isEditable = !c.isSending
+        note.stringValue = c.isSending ? tr("Sending…") : c.trouble.map(RangeWords.trouble) ?? ""
+        let word = c.isSending ? nil : c.trouble.flatMap(Self.remedy)
+        remedy.isHidden = word == nil
+        word.map { remedy.title = $0 }
+        if c.trouble != nil, c.trouble != was?.trouble { NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: note.stringValue]) }
+        look()
+        needsLayout = true
+    }
+
+    /// What can be done about it, as a button.
+    private static func remedy(_ t: CommentTrouble) -> String? {
+        switch t {
+        case .noAccount, .denied, .readOnly: tr("Enter a New Token…")
+        case .noVersion: tr("Get the Latest Version")
+        case .unsure: tr("Open in the Browser")
+        case .unreachable, .noRequest, .notThere, .refused: nil
+        }
+    }
+
+    private var isBlank: Bool { text.string.allSatisfy(\.isWhitespace) }
+
+    private func look() {
+        hint.isHidden = !text.string.isEmpty
+        send.isEnabled = !isBlank && item?.isSending == false
+    }
+
+    private func press() {
+        if send.isEnabled { onSend() }
+    }
+
+    // ----- its size -----------------------------------------------------------------
+
+    /// What can be done has a line of its own when the buttons leave it no
+    /// room: a name is never cut.
+    private func isApart(_ inside: CGFloat) -> Bool { !remedy.isHidden && remedy.fit.width + close.fit.width + send.fit.width + 12 > inside + Island.Button.pad }
+
+    /// The height it needs in this width.
+    func fit(_ width: CGFloat) -> CGFloat {
+        let inside = width - 2 * x
+        guard inside > 0, let container = text.textContainer, let manager = text.layoutManager else { return 0 }
+        if container.size.width != inside { container.size = NSSize(width: inside, height: .greatestFiniteMagnitude) }
+        manager.ensureLayout(for: container)
+        // The empty line at the end is a line too.
+        let typed = max(manager.usedRect(for: container).height, manager.extraLineFragmentRect.maxY)
+        let said = note.stringValue.isEmpty ? 0 : note.high(inside) + y
+        return y + min(max(typed, 2 * line), 12 * line).rounded(.up) + y + said + (isApart(inside) ? Island.Button.height : 0) + send.fit.height + y
+    }
+
+    override func layout() {
+        super.layout()
+        let inside = bounds.width - 2 * x, foot = send.fit.height, said = note.stringValue.isEmpty ? 0 : note.high(inside)
+        guard inside > 0 else { return }
+        var bottom = bounds.height - y - foot, right = bounds.width - x
+        send.frame = NSRect(x: right - send.fit.width, y: bottom, width: send.fit.width, height: foot)
+        right -= send.fit.width + 6
+        let middle = bottom + ((foot - Island.Button.height) / 2).rounded()
+        close.frame = NSRect(x: right - close.fit.width, y: middle, width: close.fit.width, height: Island.Button.height)
+        // Its words stand in line with the text over them.
+        let apart = isApart(inside) ? Island.Button.height : 0
+        remedy.frame = NSRect(x: x - Island.Button.pad - 2, y: apart > 0 ? bottom - apart - y / 2 : middle, width: remedy.fit.width, height: Island.Button.height)
+        bottom -= apart + y
+        if said > 0 {
+            note.frame = NSRect(x: x - 2, y: bottom - said, width: inside + 4, height: said)
+            bottom -= said + y
+        }
+        scroll.frame = NSRect(x: x, y: y, width: inside, height: max(0, bottom - y))
+        hint.frame = NSRect(x: x - 2, y: y, width: inside, height: hint.intrinsicContentSize.height)
+        // All of its place takes the click.
+        text.minSize = NSSize(width: inside, height: scroll.frame.height)
+        text.setFrameSize(NSSize(width: inside, height: max(scroll.frame.height, text.layoutManager?.usedRect(for: text.textContainer!).height ?? 0)))
+    }
+
+    /// Between its parts it is no code.
+    override func mouseDown(with event: NSEvent) { focus() }
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+
+    /// The page under it hears of the pointer, and doesn't know what is here.
+    func point(at p: NSPoint) { if !scroll.frame.contains(convert(p, from: superview)) { NSCursor.arrow.set() } }
+}
+
+extension CommentBox: NSTextViewDelegate {
+    func textDidChange(_ notification: Notification) {
+        look()
+        onType(text.string)
+        onGrow()
+    }
+}
+
+/// Plain text; ⌘↩ sends, Esc closes.
+private final class CommentText: NSTextView {
+    var onSend: () -> Void = {}
+    var onClose: () -> Void = {}
+
+    init() {
+        let storage = NSTextStorage(), manager = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
+        storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+        (container.lineFragmentPadding, container.widthTracksTextView) = (0, false)
+        (isRichText, allowsUndo, drawsBackground, isVerticallyResizable, isHorizontallyResizable) = (false, true, false, true, false)
+        // What is quoted there may be code.
+        (isAutomaticQuoteSubstitutionEnabled, isAutomaticDashSubstitutionEnabled, isAutomaticLinkDetectionEnabled) = (false, false, false)
+        (font, textContainerInset) = (Island.Text.row.font, .zero)
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override init(frame: NSRect, textContainer: NSTextContainer?) { super.init(frame: frame, textContainer: textContainer) }
+
+    private func isSending(_ e: NSEvent) -> Bool { [36, 76].contains(e.keyCode) && e.modifierFlags.contains(.command) }
+
+    override func keyDown(with e: NSEvent) {
+        if isSending(e) { onSend() } else if e.keyCode == 53, !hasMarkedText() { onClose() } else { super.keyDown(with: e) }
+    }
+
+    /// The menu has some of these keys for walking through the changes; while
+    /// something is typed they are for the text.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: e) }
+        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard isSending(e) || ([125, 126].contains(e.keyCode) && mods.subtracting(.shift) == .option) else { return super.performKeyEquivalent(with: e) }
+        keyDown(with: e)
+        return true
+    }
+}
+
+/// Scrolls only a long text; else the code under it is scrolled.
+private final class CommentScroll: NSScrollView {
+    init() {
+        super.init(frame: .zero)
+        (drawsBackground, hasVerticalScroller, scrollerStyle, autohidesScrollers) = (false, true, .overlay, true)
+        contentView.drawsBackground = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func scrollWheel(with event: NSEvent) {
+        if (documentView?.frame.height ?? 0) > contentView.bounds.height + 1 { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+    }
+}

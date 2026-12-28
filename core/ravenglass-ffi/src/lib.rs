@@ -36,9 +36,10 @@ pub trait CoreHost: Send + Sync {
     fn changed(&self);
 
     /// Asks GitLab for `<address>/api/v4/<path>` with the token of the
-    /// account there, and waits for the answer. Called on a thread of its
-    /// own. The token stays on the shell's side.
-    fn web(&self, address: String, path: String) -> WebReply;
+    /// account there, and waits for the answer; with a `body`, JSON, sends
+    /// it there, once. Called on a thread of its own. The token stays on the
+    /// shell's side.
+    fn web(&self, address: String, path: String, body: Option<String>) -> WebReply;
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -47,6 +48,8 @@ pub struct WebReply {
     pub status: u16,
     pub body: Vec<u8>,
     pub trouble: Option<String>,
+    /// There was no way to the server: nothing has reached it.
+    pub never_left: bool,
 }
 
 struct HostUi {
@@ -62,8 +65,8 @@ impl Ui for HostUi {
     }
 
     fn web(&self, op: &WebOp) -> WebAnswer {
-        let r = self.host.web(op.address.clone(), op.path.clone());
-        WebAnswer { status: r.status, body: r.body, trouble: r.trouble }
+        let r = self.host.web(op.address.clone(), op.path.clone(), op.body.clone());
+        WebAnswer { status: r.status, body: r.body, trouble: r.trouble, never_left: r.never_left }
     }
 }
 

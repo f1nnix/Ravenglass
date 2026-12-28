@@ -207,6 +207,7 @@ import RavenglassRust
             item(tr("Choose What to Review…"), #selector(ReviewWindow.chooseRange), "r"), line(), item(tr("Close"), #selector(NSWindow.performClose(_:)), "w"),
         ])
         _ = menu(tr("Edit"), [
+            item(tr("Undo"), Selector(("undo:")), "z"), item(tr("Redo"), Selector(("redo:")), "z", [.command, .shift]), line(),
             item(tr("Cut"), #selector(NSText.cut(_:)), "x"), item(tr("Copy"), #selector(NSText.copy(_:)), "c"), item(tr("Paste"), #selector(NSText.paste(_:)), "v"),
             item(tr("Select All"), #selector(NSResponder.selectAll(_:)), "a"), line(),
             item(tr("Find in This File…"), #selector(ReviewWindow.find), "f"), item(tr("Find Next"), #selector(ReviewWindow.findNext), "g"), item(tr("Find Previous"), #selector(ReviewWindow.findPrevious), "g", [.command, .shift]),
@@ -217,7 +218,7 @@ import RavenglassRust
             item(tr("Mark as Read"), #selector(ReviewWindow.toggleRead), "r", [.command, .shift]), item(tr("Mark as Read and Go On"), #selector(ReviewWindow.readAndNext), "\r"), line(),
             item(tr("Show or Hide the Old Code"), #selector(ReviewWindow.toggleOld), "d", [.command, .shift]), item(tr("Show or Hide All Old Code"), #selector(ReviewWindow.toggleOldAll), "d", [.command, .shift, .option]), line(),
             item(tr("Go to a File…"), #selector(ReviewWindow.goToFile), "p"), item(tr("Go Back"), #selector(ReviewWindow.goBack), "["), line(),
-            item(tr("Get the Latest Version of the Merge Request"), #selector(ReviewWindow.getLatest)), item(tr("Open the Merge Request in the Browser"), #selector(ReviewWindow.showRequest)),
+            item(tr("Comment on the Line…"), #selector(ReviewWindow.comment), "c", [.command, .shift]), item(tr("Get the Latest Version of the Merge Request"), #selector(ReviewWindow.getLatest)), item(tr("Open the Merge Request in the Browser"), #selector(ReviewWindow.showRequest)),
         ])
         _ = menu(tr("View"), [
             item(tr("Show Only Changes"), #selector(ReviewWindow.toggleFold), "e", [.command, .shift]), item(tr("Show Unchanged Files"), #selector(ReviewWindow.toggleAll), "a", [.command, .shift]),

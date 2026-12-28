@@ -29,7 +29,7 @@ for name in "$@"; do
     fi
     sed "s|\$SHOP|$work/$name/shop|; s|\$GITLAB|$(cat "$work/$name/address" 2>/dev/null || true)|; s|\$HOST|$(sed 's,.*//,,' "$work/$name/address" 2>/dev/null || true)|" "Scripts/$name.txt" > "$work/$name/script"
     RAVENGLASS_SCRIPT="$work/$name/script" RAVENGLASS_SUPPORT="$work/$name/support" RAVENGLASS_SHOTS="$shots" "$app" ${ARGS:-} > "$work/$name/out" 2>&1 && ok=0 || ok=$?
-    [ -z "$server" ] || { kill "$server"; wait "$server" 2> /dev/null || true; }
+    [ -z "$server" ] || { kill "$server" 2> /dev/null || true; wait "$server" 2> /dev/null || true; }
     { echo "$name:"; cat "$work/$name/out"; } > "$work/$name.said"
     exit $ok
   ) &

@@ -123,7 +123,7 @@ impl Model {
     fn ask(&mut self, address: &str, path: String, asked: Asked, out: &mut Out) {
         self.hub.waiting += 1;
         let (round, address) = (self.hub.round, address.to_string());
-        out.web(WebOp { address: address.clone(), path }, move |answer| Reply::Web { round, address, asked, answer });
+        out.web(WebOp { address: address.clone(), path, body: None }, move |answer| Reply::Web { round, address, asked, answer });
     }
 
     pub(crate) fn remotes(&mut self, round: u64, remotes: &[requests::Remote], out: &mut Out) {

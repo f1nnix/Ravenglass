@@ -1,0 +1,83 @@
+# Comments on code that was taken away, on a line that is folded, and in a
+# small window. The server is Scripts/gitlab.py.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+type !41
+wait
+expect lines Taxes are rounded once
+key return
+window 2
+until stage review
+light dark
+expect path Sources/Billing/Tax.swift
+# The bar still opens it; beside the numbers there is the plus.
+click 280 217
+wait
+expect old 0
+click 304 217
+wait
+expect comment-at old 8
+expect hint Comment on old line 9 as ann
+type Ten was enough: nobody has ever needed more.
+wait
+shot comment-old
+hold
+key esc
+wait
+held line 7
+click 280 217
+wait
+expect old
+# Folded away with its line, it doesn't keep the keyboard, and is there again
+# when the line is.
+point 500 217
+key c
+wait
+expect comment-at 8
+type And who asked for twelve?
+wait
+click 322 117
+wait
+expect closed 3
+expect writing false
+click 322 117
+wait
+expect comment And who asked for twelve?
+click 304 217
+expect writing true
+key esc
+wait
+# In a small window all of it is seen, wherever its line is.
+size 760 480
+click 280 217
+wait
+click 304 217
+wait
+expect comment-at old 8
+light light
+shot comment-small
+key cmd+return
+until comment-at
+wait
+run grep -q '^41 Sources/Billing/Tax.swift 9 - "Ten was' ../../comments
+expect drafts 8
+key esc
+point 500 437
+key c
+wait
+expect writing true
+buttons
+theme pine
+shot comment-low
+size 640 440
+buttons

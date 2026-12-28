@@ -150,7 +150,7 @@ impl Doc {
 
 /// The text of a file, `None` if it isn't text. Git's rule: a zero among
 /// the first bytes; a file that says it is UTF-16 is let through.
-fn decode(bytes: &[u8]) -> Option<String> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<String> {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|b| unit(*b)).collect::<Vec<_>>());
     match bytes {
         [0xFF, 0xFE, rest @ ..] => return Some(wide(rest, u16::from_le_bytes)),

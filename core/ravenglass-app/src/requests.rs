@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::fuzzy;
-use crate::ops::{Point, Range};
+use crate::ops::{Point, Range, Spot, Version, WebAnswer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -90,6 +90,34 @@ pub fn one(project: &str, number: u64) -> String {
     format!("projects/{}/merge_requests/{number}", escaped(project))
 }
 
+/// What it was at each push.
+pub fn versions(project: &str, number: u64) -> String {
+    format!("{}/versions?per_page=100", one(project, number))
+}
+
+/// Where a comment goes.
+pub fn discussions(project: &str, number: u64) -> String {
+    format!("{}/discussions", one(project, number))
+}
+
+/// A comment on a line, as GitLab wants it.
+pub fn comment(text: &str, spot: &Spot) -> String {
+    let mut position = serde_json::json!({
+        "position_type": "text",
+        "base_sha": spot.version.base,
+        "start_sha": spot.version.start,
+        "head_sha": spot.version.head,
+        "old_path": spot.old_path,
+        "new_path": spot.new_path,
+    });
+    for (name, line) in [("old_line", spot.old_line), ("new_line", spot.new_line)] {
+        if let Some(line) = line {
+            position[name] = line.into();
+        }
+    }
+    serde_json::json!({ "body": text, "position": position }).to_string()
+}
+
 /// The project itself.
 pub fn project(project: &str) -> String {
     format!("projects/{}", escaped(project))
@@ -167,6 +195,35 @@ pub fn read_list(body: &[u8], address: &str) -> Option<Vec<Request>> {
 
 pub fn read_one(body: &[u8], address: &str) -> Option<Request> {
     read(serde_json::from_slice(body).ok()?, address)
+}
+
+/// The newest first. `None`: this isn't GitLab's answer.
+pub fn read_versions(body: &[u8]) -> Option<Vec<Version>> {
+    #[derive(Deserialize)]
+    struct Wire {
+        id: u64,
+        head_commit_sha: Option<String>,
+        base_commit_sha: Option<String>,
+        start_commit_sha: Option<String>,
+    }
+    let mut all: Vec<Wire> = serde_json::from_slice(body).ok()?;
+    all.sort_by_key(|w| std::cmp::Reverse(w.id));
+    // They go to git, so they have to be commits.
+    let commit = |id: Option<String>| id.filter(|i| i.len() >= 40 && i.bytes().all(|b| b.is_ascii_hexdigit()));
+    Some(all.into_iter().filter_map(|w| Some(Version { head: commit(w.head_commit_sha)?, base: commit(w.base_commit_sha)?, start: commit(w.start_commit_sha)? })).collect())
+}
+
+/// Why GitLab said no: its name for that, if it has one, and its words.
+pub fn read_refusal(answer: &WebAnswer) -> (String, String) {
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+    let error = body["error"].as_str().unwrap_or_default().to_string();
+    let said = match &body["message"] {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => body["error_description"].as_str().unwrap_or(&error).to_string(),
+        other => other.to_string(),
+    };
+    let said = if said.is_empty() { format!("HTTP {}", answer.status) } else { said.chars().take(300).collect() };
+    (error, said)
 }
 
 /// The address of a project for ssh. It goes to git, so it has to be one.
@@ -334,6 +391,16 @@ mod tests {
         assert_eq!((r[0].time, r[1].time), (1536318977, 1536318977));
         assert_eq!(r[0].link(), "https://g.example.com/shop/web/-/merge_requests/12");
         assert_eq!(read_list(b"<html>", "https://g.example.com"), None);
+    }
+
+    #[test]
+    fn versions_are_commits_the_newest_first() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let one = |id: u64, head: &str| format!(r#"{{"id":{id},"head_commit_sha":"{head}","base_commit_sha":"{a}","start_commit_sha":"{b}","state":"collected"}}"#);
+        let body = format!("[{},{},{},{}]", one(1, &a), one(3, &b), one(4, "--upload-pack=x"), r#"{"id":5,"head_commit_sha":null}"#);
+        let read = read_versions(body.as_bytes()).unwrap();
+        assert_eq!(read.iter().map(|v| (&v.head, &v.base, &v.start)).collect::<Vec<_>>(), [(&b, &a, &b), (&a, &a, &b)]);
+        assert_eq!(read_versions(b"{}"), None);
     }
 
     #[test]

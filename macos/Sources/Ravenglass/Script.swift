@@ -272,6 +272,14 @@ import RavenglassRust
         case "lines": window.paletteLines.joined(separator: ", ")
         case "toast": window.toastSays
         case "title": window.title
+        // The box under a line: what is typed, what stands in it before that,
+        // what is said about it, which line it is under.
+        case "comment": o?.comment == nil ? "" : window.code.box.typed.replacingOccurrences(of: "\n", with: "|")
+        case "hint": o?.comment == nil ? "" : window.code.box.hinted
+        case "comment-says": o?.comment == nil ? "" : window.code.box.says
+        case "comment-at": o?.comment.map { "\($0.at.old ? "old " : "")\($0.at.line)" } ?? ""
+        case "drafts": o?.drafts.map { "\($0.old ? "old " : "")\($0.line)" }.joined(separator: ",") ?? ""
+        case "writing": "\(window.code.box.hasFocus)"
         case "folder": window.folder ?? ""
         case "link": link
         case "copies": Settings.copies.joined(separator: " ")
@@ -373,7 +381,7 @@ import RavenglassRust
 
     private static let codes: [String: UInt16] = [
         "space": 49, "return": 36, "esc": 53, "up": 126, "down": 125, "left": 123, "right": 124, "pageup": 116, "pagedown": 121, "home": 115, "end": 119, "delete": 51,
-        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6,
+        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6, "c": 8,
     ]
 
     private func press(_ name: String) {

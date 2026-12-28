@@ -12,7 +12,7 @@ private final class Listener: CoreHost, @unchecked Sendable {
     func changed() {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.window?.take() } }
     }
-    func web(address: String, path: String) -> WebReply { GitLab.shared.ask(address, path) }
+    func web(address: String, path: String, body: String?) -> WebReply { GitLab.shared.ask(address, path, body: body) }
 }
 
 final class ReviewWindow: NSWindow, NSWindowDelegate {
@@ -44,6 +44,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     private var placed: UInt64 = 0
     /// Where the user says the copy of a merge request's project is.
     private var copy: String?
+    /// The keyboard was in a comment when the palette came.
+    private var wasWriting = false
     /// What the palette says in place of rows, or about them.
     var paletteSays: String { palette.said }
     var paletteLines: [String] { palette.isHidden ? [] : palette.titles }
@@ -125,7 +127,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         sidebar.done.onPress = { [weak self] in self?.toggleDone(nil) }
         code.send = { [weak self] in self?.send($0) }
         code.onKey = { [weak self] in self?.handle($0) ?? false }
-        code.makeMenu = { [weak self] in self?.codeMenu() }
+        code.makeMenu = { [weak self] in self?.codeMenu($0) }
+        code.onComment = { [weak self] in self?.write(at: $0) }
+        code.box.onType = { [weak self] in self?.send(.typeComment(text: $0)) }
+        code.box.onSend = { [weak self] in self?.send(.sendComment) }
+        code.box.onClose = { [weak self] in self?.send(.closeComment) }
+        code.box.onRemedy = { [weak self] in self?.remedy($0) }
         host.start.onBegin = { [weak self] in self?.send(.begin) }
         host.start.onChange = { [weak self] in self?.send(.palettePoints) }
         host.welcome.onOpen = { AppDelegate.shared.openFolder(nil) }
@@ -177,6 +184,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             case .kept: toast.say(tr("There is a newer version, but this folder has changes of its own"))
             case .same: toast.say(tr("These are the same changes as before"))
             case let .refused(trouble): toast.say(RangeWords.trouble(trouble, s.path))
+            case .commented: toast.say(tr("The comment is sent"))
+            case .notSent: toast.say(tr("The comment may not have arrived. Its text is kept at its line"))
             }
         }
         if was?.stage != s.stage { arrange() }
@@ -216,7 +225,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let isNew = doc?.id != o.documentId
         if isNew { doc = Doc(d, status: o.status) }
         host.show(doc, s)
-        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), current: o.current.map(Int.init))
+        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), current: o.current.map(Int.init),
+                                   takesComments: o.takesComments, drafts: o.drafts, comment: o.comment)
         code.show(doc, path: o.path, state: state, reveal: s.revealSerial == revealed ? nil : s.reveal)
         revealed = s.revealSerial
         if finding {
@@ -297,6 +307,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         steps = nil
         let isSame = version == paletteVersion && p.query == was?.palette?.query && s.asking == was?.asking && s.getting == was?.getting && s.hubTrouble == was?.hubTrouble
         guard isNew || !isSame else { return }
+        keepKeyboard()
         let another = isNew || version.1 != paletteVersion.1 || version.2 != paletteVersion.2
         paletteVersion = version
         let second = p.from != nil, main = s.main
@@ -326,6 +337,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         root.needsLayout = true
     }
 
+    /// Before the palette takes the keyboard: whether to give it back to a
+    /// comment.
+    private func keepKeyboard() {
+        if shield.isHidden { wasWriting = code.box.hasFocus }
+    }
+
     private func comePalette() {
         let wasHidden = shield.isHidden
         shield.isHidden = false
@@ -337,7 +354,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         paletteVersion = (0, .files, false)
         shield.isHidden = true
         Motion.show(palette, false)
-        makeFirstResponder(code)
+        if wasWriting, state?.open?.comment != nil { code.box.focus() } else { makeFirstResponder(code) }
     }
 
     private func closePalette() {
@@ -369,15 +386,21 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         }
     }
 
-    /// The accounts take the palette over.
-    private func begin(_ first: AccountSteps.Step) {
+    /// The accounts take the palette over. `then`: what the user signs in
+    /// for; if nothing is given, to see the merge requests.
+    private func begin(_ first: AccountSteps.Step, then: (() -> Void)? = nil) {
         let next = AccountSteps(palette, first)
         next.onEnd = { [weak self] isIn in
             guard let self else { return }
-            guard isIn else { return closePalette() }
+            guard isIn, then == nil else {
+                closePalette()
+                if isIn { then?() }
+                return
+            }
             openRequest(nil)
         }
         steps = next
+        keepKeyboard()
         if state?.palette != nil { send(.paletteClose) }
         next.show()
         comePalette()
@@ -412,7 +435,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             c(Settings.isSidebarHidden ? "Show the List" : "Hide the List", "⌃⌘S", ReviewWindow.toggleSidebar), c("Find in This File…", "⌘F", ReviewWindow.find),
             Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
             c("Open a Merge Request…", "⇧⌘M", ReviewWindow.openRequest), c("GitLab Accounts…", "", ReviewWindow.showAccounts),
-        ] + (state?.request == nil ? [] : [c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
+        ] + (state?.request == nil ? [] : [c("Comment on the Line…", "C", ReviewWindow.comment), c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
     }
 
     // ----- what the user can do -------------------------------------------------------------------
@@ -440,6 +463,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case 3: toggleFold(nil)
         case 6: shift ? toggleBlocks(nil) : toggleBlock(nil)
         case 0: toggleAll(nil)
+        case 8 where state?.open?.takesComments == true: comment(nil)
         case 121: code.move(pages: 1)
         case 116: code.move(pages: -1)
         case 119: code.move(toEnd: true)
@@ -489,6 +513,31 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     @objc func showAccounts(_ s: Any?) { begin(Settings.accounts.isEmpty ? .address : .all) }
     @objc func getLatest(_ s: Any?) { send(.getLatest) }
     @objc func showRequest(_ s: Any?) { state?.request.flatMap { URL(string: $0.link) }.map { AppDelegate.shared.openLink($0) } }
+    /// The box that is open, or one at the line that is read.
+    @objc func comment(_ s: Any?) {
+        if code.selectedText == nil, let c = state?.open?.comment, !code.box.isHidden { return write(at: c.at) }
+        code.commentPlace.map(write)
+    }
+
+    private func write(at line: LineItem) {
+        if state?.open?.comment?.at == line, !code.box.isHidden { code.box.focus() } else { send(.comment(old: line.old, line: line.line)) }
+    }
+
+    /// What can be done about a comment that isn't there.
+    private func remedy(_ t: CommentTrouble) {
+        switch t {
+        case let .noAccount(address), let .denied(address), let .readOnly(address):
+            // With the new token its place is asked for again.
+            begin(.token(address)) { [weak self] in
+                guard let self, let at = state?.open?.comment?.at else { return }
+                send(.comment(old: at.old, line: at.line))
+            }
+        case .noVersion: getLatest(nil)
+        case .unsure: showRequest(nil)
+        case .unreachable, .noRequest, .notThere, .refused: break
+        }
+    }
+
     @objc func toggleSidebar(_ s: Any?) {
         Settings.isSidebarHidden.toggle()
         arrange(soft: true)
@@ -506,6 +555,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case #selector(toggleOld), #selector(toggleOldAll), #selector(toggleBlock), #selector(toggleBlocks), #selector(find), #selector(findNext), #selector(findPrevious): return isText
         case #selector(goBack), #selector(readAndNext): return isReading
         case #selector(getLatest), #selector(showRequest): return s?.request != nil
+        case #selector(comment): return isText && s?.open?.takesComments == true
         case #selector(nextChange), #selector(previousChange), #selector(nextFile), #selector(previousFile), #selector(goToFile), #selector(chooseRange): return has
         default: return super.validateUserInterfaceItem(item)
         }
@@ -518,10 +568,11 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         return m
     }
 
-    private func codeMenu() -> NSMenu? {
+    private func codeMenu(_ line: LineItem?) -> NSMenu? {
         guard isReading, let o = state?.open else { return nil }
         let m = NSMenu()
         if code.selectedText != nil { m.add(tr("Copy")) { [weak self] in self?.code.copy(nil) } }
+        if let line { m.add(tr("Comment on the Line…")) { [weak self] in self?.write(at: line) } }
         if o.current != nil { m.add(tr("Show or Hide the Old Code")) { [weak self] in self?.toggleOld(nil) } }
         if o.status != nil { m.add(tr(o.read ? "Mark as Not Read" : "Mark as Read")) { [weak self] in self?.toggleRead(nil) } }
         m.addItem(.separator())

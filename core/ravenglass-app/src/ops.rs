@@ -67,6 +67,9 @@ pub enum GitOp {
     Place { request: Arc<Request>, folders: Vec<String> },
     /// The same, in a copy made for it. `ssh`: the project's address for ssh.
     Copy { request: Arc<Request>, ssh: Option<String> },
+    /// Where a line on the screen is in a merge request, in the newest of
+    /// `versions` that is here.
+    Spot { versions: Vec<Version>, at: Where },
 }
 
 #[derive(Debug)]
@@ -79,10 +82,52 @@ pub enum GitOutput {
     Resolved(Option<Commit>),
     Remotes(Vec<Remote>),
     Placed(Result<Placed, PlaceError>),
+    Spot(Result<Spot, SpotError>),
 }
 
 impl Operation for GitOp {
     type Output = GitOutput;
+}
+
+/// A line of the open file.
+#[derive(Clone, Debug)]
+pub struct Where {
+    pub path: Arc<str>,
+    pub old_path: Option<Arc<str>>,
+    /// It is one of the old text.
+    pub old: bool,
+    pub line: u32,
+    pub doc: Arc<Doc>,
+}
+
+/// What a merge request was at one of its pushes, by commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub head: String,
+    /// Where it and its target were last one.
+    pub base: String,
+    /// The target, as it was then.
+    pub start: String,
+}
+
+/// A line of a merge request as GitLab counts it, from 1: an added line has
+/// only a new number, one that was taken away only an old one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub version: Version,
+    pub old_path: String,
+    pub new_path: String,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpotError {
+    /// None of the versions is here.
+    NoVersion,
+    /// The request doesn't have this line, or doesn't change this file.
+    NotThere,
+    Failed(String),
 }
 
 /// A folder with the files of a merge request.
@@ -244,6 +289,8 @@ pub struct WebOp {
     pub address: String,
     /// After `/api/v4/`.
     pub path: String,
+    /// JSON to send there; without it the question only reads.
+    pub body: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -252,6 +299,8 @@ pub struct WebAnswer {
     pub status: u16,
     pub body: Vec<u8>,
     pub trouble: Option<String>,
+    /// There was no way to the server: nothing has reached it.
+    pub never_left: bool,
 }
 
 impl Operation for WebOp {

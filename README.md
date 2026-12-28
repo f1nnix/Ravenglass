@@ -25,7 +25,8 @@ Open a repository and agree to what it proposes: everything since the branch lef
 - **It remembers.** Close it and open it again: the same review, the same place.
 - **From what to what.** `⌘R` asks one question: the whole branch, what isn't committed, the last commits, or any two points.
 - **Merge requests.** `⇧⌘M` lists those of your GitLab, your own server or gitlab.com: the ones that wait for your review first. The one you choose opens in a folder of its own, a worktree beside your repository, and is read like everything else. What you were doing stays as it was.
-- **It only reads.** Nothing in your files, branches and commits is ever written. The one thing it adds is what you asked for: the commits of a merge request, and its worktree.
+- **Comments.** In a merge request, the number of the line under the pointer gives way to a plus: write there, and the comment goes to that line in GitLab, in your name. `C` does the same from the keyboard. What you haven't sent yet is kept at its line.
+- **It only reads.** Nothing in your files, branches and commits is ever written. The one thing it adds is what you asked for: the commits of a merge request, and its worktree. The one thing it sends is a comment, when you press Send.
 
 <p align="center">
   <picture>
@@ -48,6 +49,7 @@ Open a repository and agree to what it proposes: everything since the branch lef
 | `Z`, `⇧Z` | Fold the block, or all of them; again to unfold |
 | `F` | Only the changes, or whole files |
 | `A` | Show or hide the files that didn't change |
+| `C` | Comment on the line, in a merge request; `⌘↩` sends it, `Esc` puts it away |
 | `⌘R` | From what to what |
 | `⇧⌘M` | Open a merge request |
 | `⌘P` | A file or a command |
@@ -57,7 +59,7 @@ The keys work in any keyboard layout.
 
 ## 🦊 GitLab
 
-The first `⇧⌘M` asks for the address of your GitLab and an access token with the scope `read_api`; it opens the page where one is made. The token is kept in the Keychain and sent only to that server, over https. **GitLab Accounts…** in the menu adds another server or signs out.
+The first `⇧⌘M` asks for the address of your GitLab and an access token with the scope `api`; it opens the page where one is made. With `read_api` you can read, but not comment. The token is kept in the Keychain and sent only to that server, over https. **GitLab Accounts…** in the menu adds another server or signs out.
 
 The list has what is open in the project of the folder you are in, what you are asked to review, and what is yours. A pasted link works too, also for a request that is already merged. The first request of a project asks whether you have a copy of it on this Mac. If you do, choose its folder: the request goes into `<your folder>.worktrees/mr-<number>`. If you don't, Ravenglass fetches the project into `~/Library/Application Support/Ravenglass/projects` and puts the request there. Either way it uses your own Git settings, and doesn't ask again. A project you have already opened is known without the question. **Get the Latest Version** in the Review menu brings what was pushed since; what you have read and hasn't changed stays read. It doesn't touch a worktree where you changed something.
 

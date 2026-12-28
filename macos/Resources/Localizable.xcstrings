@@ -501,6 +501,56 @@
         }
       }
     },
+    "Comment": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий"
+          }
+        }
+      }
+    },
+    "Comment on line %lld as %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий к строке %lld от имени %@"
+          }
+        }
+      }
+    },
+    "Comment on old line %lld as %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий к старой строке %lld от имени %@"
+          }
+        }
+      }
+    },
+    "Comment on the Line…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментировать строку…"
+          }
+        }
+      }
+    },
+    "Comment on the line": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментировать строку"
+          }
+        }
+      }
+    },
     "Contrast": {
       "localizations": {
         "ru": {
@@ -787,6 +837,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Начиная с: %@"
+          }
+        }
+      }
+    },
+    "Get the Latest Version": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Получить последнюю версию"
           }
         }
       }
@@ -1263,6 +1323,16 @@
         }
       }
     },
+    "Open in the Browser": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть в браузере"
+          }
+        }
+      }
+    },
     "Open the Merge Request in the Browser": {
       "localizations": {
         "ru": {
@@ -1333,6 +1403,16 @@
         }
       }
     },
+    "Redo": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить"
+          }
+        }
+      }
+    },
     "Review": {
       "localizations": {
         "ru": {
@@ -1349,6 +1429,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Выбрать всё"
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить"
+          }
+        }
+      }
+    },
+    "Sending…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправляется…"
           }
         }
       }
@@ -1725,6 +1825,46 @@
         }
       }
     },
+    "The comment is sent": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий отправлен"
+          }
+        }
+      }
+    },
+    "The comment may not have arrived. Its text is kept at its line": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий, возможно, не дошёл. Его текст остался у строки"
+          }
+        }
+      }
+    },
+    "The comment was sent, but %@ didn’t answer. It may be there already: look before you send it again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий отправлен, но %@ не ответил. Возможно, он уже там: посмотрите, прежде чем отправлять ещё раз."
+          }
+        }
+      }
+    },
+    "The comment wasn’t sent. %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий не отправлен. %@"
+          }
+        }
+      }
+    },
     "The file can’t be read": {
       "localizations": {
         "ru": {
@@ -1817,12 +1957,12 @@
         }
       }
     },
-    "The token needs the scope read_api. It is kept in the Keychain of this Mac and sent only to %@.": {
+    "The token needs the scope api; read_api is enough to read without commenting. It is kept in the Keychain of this Mac and sent only to %@.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Токену нужно право read_api. Он хранится в Связке ключей этого Mac и отправляется только на %@."
+            "value": "Токену нужно право api; чтобы только читать, без комментариев, хватит read_api. Он хранится в Связке ключей этого Mac и отправляется только на %@."
           }
         }
       }
@@ -1927,6 +2067,16 @@
         }
       }
     },
+    "This folder isn’t at any version of the merge request that GitLab knows": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта папка не соответствует ни одной версии запроса на слияние, известной GitLab"
+          }
+        }
+      }
+    },
     "This is the latest version": {
       "localizations": {
         "ru": {
@@ -1947,12 +2097,22 @@
         }
       }
     },
-    "This token can’t read merge requests: it needs the scope read_api": {
+    "This line isn’t in the merge request, only in this folder": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Этот токен не даёт читать запросы на слияние: ему нужно право read_api"
+            "value": "Этой строки нет в запросе на слияние, она только в этой папке"
+          }
+        }
+      }
+    },
+    "This token can’t read merge requests: it needs the scope api or read_api": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот токен не даёт читать запросы на слияние: ему нужно право api или read_api"
           }
         }
       }
@@ -1973,6 +2133,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Слишком большой, чтобы читать"
+          }
+        }
+      }
+    },
+    "Undo": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отменить"
           }
         }
       }
@@ -2033,6 +2203,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Окно"
+          }
+        }
+      }
+    },
+    "You are signed out of %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы вышли из %@"
+          }
+        }
+      }
+    },
+    "Your token for %@ can only read. To comment, it needs the scope api": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш токен для %@ даёт только читать. Чтобы комментировать, ему нужно право api"
           }
         }
       }

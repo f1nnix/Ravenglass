@@ -163,6 +163,10 @@ final class FilledButton: Pressable {
 /// Words alone, beside the filled one.
 final class WordButton: Pressable {
     private let label: Label
+    var title: String {
+        get { label.stringValue }
+        set { label.stringValue = newValue; setAccessibilityLabel(newValue) }
+    }
 
     init(_ title: String) {
         label = Label(title, .row, { $0.dim }, align: .center)

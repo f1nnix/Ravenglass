@@ -45,6 +45,10 @@ pub enum Input {
     GetIn { folder: String },
     GetCopy,
     GetLatest,
+    Comment { old: bool, line: u32 },
+    TypeComment { text: String },
+    SendComment,
+    CloseComment,
 }
 
 /// An account at GitLab, without its token.
@@ -95,6 +99,10 @@ impl From<Input> for Event {
             I::GetIn { folder } => Event::GetIn(folder),
             I::GetCopy => Event::GetCopy,
             I::GetLatest => Event::GetLatest,
+            I::Comment { old, line } => Event::Comment { old, line },
+            I::TypeComment { text } => Event::TypeComment(text),
+            I::SendComment => Event::SendComment,
+            I::CloseComment => Event::CloseComment,
         }
     }
 }

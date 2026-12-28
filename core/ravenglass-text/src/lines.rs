@@ -2,6 +2,8 @@
 
 use memchr::{memchr_iter, memchr2};
 
+use crate::doc::decode;
+
 /// Columns a tab goes to: the next multiple of this.
 pub const TAB: u32 = 4;
 
@@ -40,6 +42,11 @@ impl Text {
             add(start, bytes.len());
         }
         Text { utf8, lines }
+    }
+
+    /// Of a file; `None` if that isn't text.
+    pub fn read(bytes: &[u8]) -> Option<Text> {
+        decode(bytes).map(Text::new)
     }
 
     pub fn as_str(&self) -> &str {

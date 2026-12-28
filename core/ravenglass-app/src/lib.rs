@@ -10,9 +10,11 @@
 //! * [`model`]: the review: opening, listing, loading, reading, marks;
 //! * [`points`]: from what to what: the two lists to choose from;
 //! * [`hub`], [`requests`]: merge requests: the list, and getting one here;
+//! * [`comments`]: writing on a line of a merge request, and sending it;
 //! * [`saved`]: what is kept until the next time;
 //! * [`fuzzy`]: finding by a few letters.
 
+pub mod comments;
 pub mod fuzzy;
 pub mod hub;
 pub mod model;
@@ -29,13 +31,14 @@ use crux_core::macros::effect;
 use crux_core::render::{RenderOperation, render};
 use crux_core::{App, Command};
 
+pub use comments::CommentTrouble;
 pub use hub::{Asked, HubTrouble};
 pub use model::{Model, PaletteKind, Phase, Reveal, Seen, Target, Toast};
 pub use ops::*;
 pub use points::{PointKind, PointRow};
 pub use requests::{Account, Remote, Request, RequestRow, Why};
 pub use tree::{Row, Tree};
-pub use view::{OpenView, PaletteRow, PaletteView, TreeRow, ViewModel};
+pub use view::{CommentView, OpenView, PaletteRow, PaletteView, TreeRow, ViewModel};
 
 pub use ravenglass_text;
 
@@ -108,6 +111,13 @@ pub enum Event {
     GetCopy,
     /// The merge request of this folder, as it is now.
     GetLatest,
+    /// A comment on a line of the open file; `old`: of its old text.
+    Comment { old: bool, line: u32 },
+    /// What is in its box now.
+    TypeComment(String),
+    SendComment,
+    /// The box goes, what was typed stays.
+    CloseComment,
     Shell(Box<Reply>),
 }
 
@@ -142,6 +152,10 @@ pub enum Reply {
     Placed { round: u64, request: Arc<Request>, folder: Option<String>, result: Result<Placed, PlaceError> },
     /// What was kept about the folder a request was put into.
     Prior { placed: Placed, request: Arc<Request>, text: Option<String> },
+    /// The versions of the merge request, for the line of a comment.
+    Versions { draft: u64, look: u64, at: Where, answer: WebAnswer },
+    Spot { draft: u64, look: u64, result: Result<Spot, SpotError> },
+    Commented { draft: u64, answer: WebAnswer },
     Changed,
     Slept(Nap),
 }

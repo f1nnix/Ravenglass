@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use ravenglass_text::{Block, Doc, Facts, GONE, Hunk, Kind, blocks, map_lines};
 
+use crate::comments;
 use crate::hub::Hub;
 use crate::ops::*;
 use crate::points::{self, PointKind, PointRow};
@@ -66,6 +67,9 @@ pub enum Toast {
     Same,
     /// What was chosen can't be compared: `Model::refused` says why.
     Refused,
+    /// The comment is at GitLab; it isn't, and its box isn't on the screen.
+    Commented,
+    NotSent,
 }
 
 /// Where a file is to be opened.
@@ -170,6 +174,8 @@ pub struct Model {
     back: Vec<Arc<str>>,
     points: Option<Points>,
     pub(crate) saved: Saved,
+    /// The comment whose box is open.
+    pub(crate) writing: Option<u64>,
     last_saved: String,
     nap: bool,
     stale: bool,
@@ -271,6 +277,10 @@ impl Model {
             Event::GetIn(folder) => self.get_in(folder, out),
             Event::GetCopy => self.get_copy(out),
             Event::GetLatest => self.get_latest(out),
+            Event::Comment { old, line } => self.comment(old, line, out),
+            Event::TypeComment(text) => self.type_comment(text, out),
+            Event::SendComment => self.send_comment(out),
+            Event::CloseComment => self.put_away(),
             Event::Shell(reply) => self.answer(*reply, out),
         }
         if std::mem::take(&mut self.stale) {
@@ -305,6 +315,9 @@ impl Model {
             Reply::Web { round, address, asked, answer } => self.web(round, address, asked, answer, out),
             Reply::Placed { round, request, folder, result } => self.placed(round, request, folder, result, out),
             Reply::Prior { placed, request, text } => self.prior(placed, &request, text.as_deref(), out),
+            Reply::Versions { draft, look, at, answer } => self.versions(draft, look, at, &answer, out),
+            Reply::Spot { draft, look, result } => self.spotted(draft, look, result, out),
+            Reply::Commented { draft, answer } => self.commented(draft, &answer, out),
             Reply::Changed => self.list(out),
             Reply::Slept(Nap::Save) => {
                 self.nap = false;
@@ -336,6 +349,11 @@ impl Model {
     fn kept(&mut self, text: Option<&str>, out: &mut Out) {
         let Some(repo) = self.repo.clone() else { return };
         self.saved = Saved::parse(&repo.root, text);
+        self.saved.drafts.retain(|d| !d.text.trim().is_empty());
+        for d in &mut self.saved.drafts {
+            self.count += 1;
+            d.id = self.count;
+        }
         out.watch(WatchOp);
         self.propose(out);
     }
@@ -648,6 +666,7 @@ impl Model {
             return;
         }
         let map = map.filter(|_| before.is_some_and(|b| b.id == was.id)).unwrap_or_else(|| map_lines(&was.new.text, &doc.new.text));
+        comments::follow(&mut self.saved.drafts, &open.path, &was, &doc, &map);
         let follow = |i: u32| was.hunks.get(i as usize).and_then(|h| follow(h, &map, &doc));
         let current = open.current.and_then(|i| follow(i).or_else(|| (!doc.hunks.is_empty()).then(|| i.min(doc.hunks.len() as u32 - 1))));
         open.current = current.or_else(|| (!doc.hunks.is_empty()).then_some(0));
@@ -668,6 +687,10 @@ impl Model {
         let Some(open) = &mut self.open else { return };
         let Some(doc) = &open.doc else { return };
         let last = (doc.hunks.len() as u32).checked_sub(1);
+        comments::find_again(&mut self.saved.drafts, &open.path, doc);
+        // One on a line that was taken away is seen only with that line.
+        let of_old = self.saved.drafts.iter().filter(|d| d.old && *d.path == *open.path);
+        open.old.extend(of_old.filter_map(|d| doc.hunks.iter().position(|h| h.old.contains(&d.line))).map(|i| i as u32));
         if doc.new.text.is_empty() && last.is_some() {
             open.old.insert(0);
         }
@@ -704,6 +727,9 @@ impl Model {
             self.back.push(open.path.clone());
             let extra = self.back.len().saturating_sub(100);
             self.back.drain(..extra);
+        }
+        if self.open.as_ref().is_none_or(|o| o.path != path) {
+            self.put_away();
         }
         // Its folders are open, and stay so when it is left.
         for folder in listing.tree.folders_of(node) {
@@ -844,6 +870,19 @@ impl Model {
         if let Some((open, doc)) = self.opened() {
             uncover(&mut open.closed, &doc.new.blocks, line);
         }
+    }
+
+    /// Unfolds what hides this line, and shows the old code if it is there.
+    pub(crate) fn show_line(&mut self, old: bool, line: u32, out: &mut Out) {
+        let Some((open, doc)) = self.opened() else { return };
+        let mut at = line;
+        if old {
+            let Some(i) = doc.hunks.iter().position(|h| h.old.contains(&line)) else { return };
+            open.old.insert(i as u32);
+            at = doc.hunks[i].new.start;
+        }
+        uncover(&mut open.closed, &doc.new.blocks, at);
+        self.keep_closed(out);
     }
 
     /// What is folded in the open file is remembered when it is left.

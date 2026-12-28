@@ -1,0 +1,107 @@
+# Comments on the lines of a merge request, sent to Scripts/gitlab.py, which
+# takes only a line that the request has.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+# A folder that isn't of a merge request has nowhere to send one.
+key esc
+wait
+cannot comment:
+do openRequest:
+wait
+key return
+window 2
+until stage review
+light light
+expect path Sources/Billing/GiftCard.swift
+# The number of a line gives way to a plus.
+point 500 137
+shot comment-plus
+hold
+click 304 137
+wait
+expect comment-at 4
+expect hint Comment on line 5 as ann
+expect writing true
+held line 0
+held line 4
+buttons
+shot comment-empty
+# Nothing is written: nothing is sent.
+key cmd+return
+wait
+expect comment-at 4
+# Letters are typed, they aren't commands here.
+type Why not var? The code of a card that was stolen has to be changed, and then every order that was paid with it would need the new one.
+wait
+expect read 0
+expect drafts 4
+held line 4
+shot comment
+# Put away and taken up again: nothing is lost, and the line has a mark.
+key esc
+wait
+expect comment-at
+expect writing false
+expect drafts 4
+point 900 700
+shot comment-kept
+point 500 137
+key c
+wait
+expect writing true
+expect comment Why not var? The code of a card that was stolen has to be changed, and then every order that was paid with it would need the new one.
+# Another file closes it, and it is there when the file is opened again.
+do nextFile:
+wait
+expect path Sources/Billing/Invoice.swift
+expect comment-at
+do previousFile:
+wait
+expect drafts 4
+do comment: Comment on the Line…
+wait
+press Close
+expect comment-at
+click 304 137
+wait
+press Send
+until toast The comment is sent
+expect drafts
+expect comment-at
+expect writing false
+run grep -q '^42 Sources/Billing/GiftCard.swift - 5 "Why not var' ../../comments
+# A line that was only here before and one that has both numbers.
+do nextFile:
+wait
+do comment:
+wait
+expect comment-at 7
+type This one was here
+key cmd+return
+until comment-at
+wait
+run test "$(wc -l < ../../comments | tr -d ' ')" = 2
+# The line of one that is written is followed when the file changes over it.
+do previousFile:
+wait
+click 304 217
+wait
+type Two of them|and one more
+wait
+expect comment-at 8
+run printf '// mine\n' | cat - Sources/Billing/GiftCard.swift > new && mv new Sources/Billing/GiftCard.swift
+until comment-at 9
+wait
+expect comment Two of them|and one more
+expect writing true
+expect offset 20

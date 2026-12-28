@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::comments::Draft;
 use crate::ops::Range;
 use crate::requests::Request;
 
@@ -18,6 +19,9 @@ pub struct Saved {
     /// The merge request the folder was made for.
     #[serde(default)]
     pub request: Option<Request>,
+    /// Comments on it that aren't sent.
+    #[serde(default)]
+    pub drafts: Vec<Draft>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,7 +75,7 @@ pub struct Closed {
 impl Saved {
     pub fn parse(root: &str, text: Option<&str>) -> Saved {
         let kept = text.and_then(|t| serde_json::from_str::<Saved>(t).ok()).filter(|s| s.root == root);
-        kept.unwrap_or_else(|| Saved { root: root.into(), reviews: Vec::new(), request: None })
+        kept.unwrap_or_else(|| Saved { root: root.into(), ..Saved::default() })
     }
 
     /// The last review of a branch; of this range, if one is given.

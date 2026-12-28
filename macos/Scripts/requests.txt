@@ -23,14 +23,14 @@ key return
 until lines Create a Token in the Browser…
 shot gitlab-token
 key return
-expect link $GITLAB/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=read_api
+expect link $GITLAB/-/user_settings/personal_access_tokens?name=Ravenglass&scopes=api
 # Tokens that aren't good, and a server that would send it on to another.
 type wrong
 key return
 until says $HOST doesn’t accept this token
 type name-only
 key return
-until says This token can’t read merge requests: it needs the scope read_api
+until says This token can’t read merge requests: it needs the scope api or read_api
 type sent-on
 key return
 until says $HOST can’t be reached. HTTP 302

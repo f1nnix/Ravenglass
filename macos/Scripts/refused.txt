@@ -1,0 +1,101 @@
+# Comments that GitLab doesn't take, and what is said about them then. The
+# server is Scripts/gitlab.py.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key return
+window 2
+until stage review
+light light
+expect path Sources/Billing/GiftCard.swift
+run printf '// mine\n' | cat - Sources/Billing/GiftCard.swift > new && mv new Sources/Billing/GiftCard.swift
+until doc new
+wait
+click 304 217
+wait
+expect comment-at 9
+type Two of them|and one more
+wait
+# The line that was written here isn't in the request.
+key esc
+key home
+wait
+click 304 57
+wait
+expect comment-at 0
+type What is it for?
+key cmd+return
+until comment-says This line isn’t in the merge request, only in this folder
+expect comment What is it for?
+buttons
+shot comment-refused
+key esc
+wait
+expect drafts 9,0
+# No answer: it may be there.
+click 304 237
+wait
+expect comment-at 9
+wait
+run touch ../../silent
+press Send
+until comment-says The comment was sent, but $HOST didn’t answer. It may be there already: look before you send it again. HTTP 504
+expect comment Two of them|and one more
+shot comment-unsure
+press Open in the Browser
+expect link $GITLAB/shop/web/-/merge_requests/42
+run rm ../../silent
+# The token isn't good any more; the next one is good for reading only.
+run touch ../../expired
+press Send
+until comment-says $HOST doesn’t accept the token
+run rm ../../expired
+press Enter a New Token…
+until lines Create a Token in the Browser…
+type read-only
+wait
+key return
+until writing true
+wait
+expect comment Two of them|and one more
+expect comment-says
+press Send
+until comment-says Your token for $HOST can only read. To comment, it needs the scope api
+buttons
+light dark
+shot comment-dark
+press Enter a New Token…
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until writing true
+wait
+press Send
+until comment-at
+wait
+run tail -1 ../../comments | grep -q '^42 Sources/Billing/GiftCard.swift - 9 "Two of them'
+expect drafts 0
+# There is no way to the server: nothing was sent, and that is what is said.
+key home
+click 304 57
+wait
+expect comment What is it for?
+key esc
+click 304 97
+wait
+type And this?
+wait
+run kill $(cat ../../pid)
+key cmd+return
+until comment-says $HOST can’t be reached. Could not connect to the server.
+expect comment And this?

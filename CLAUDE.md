@@ -32,7 +32,7 @@ A scripted run has to have its own `RAVENGLASS_SUPPORT`, and keeps settings and 
 
 ## Releases
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every push to `main` and keeps the disk image and the pictures with the run. A tag also makes a release of the image. Its first lines name the five secrets that signing and notarizing need; without them the image is signed for one Mac only.
+GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every push to `main` and keeps the signed disk image and the pictures with the run. A tag is also notarized and released. Its first lines name the five secrets this needs; without them a push still passes, with an image signed for one Mac only, and a tag fails. `macos/set-secrets.sh` puts them into the repository: the user runs it in a terminal, it asks for the password and checks everything before sending it.
 
 To release: set `version` in `core/Cargo.toml`, build once so that `Cargo.lock` follows, commit, then `git tag v<version> && git push origin v<version>`.
 

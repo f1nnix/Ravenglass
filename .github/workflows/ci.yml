@@ -1,13 +1,13 @@
 # Every push and pull request that touches the app: the core's tests and
 # clippy, the layout tests, the app itself through macos/Scripts, and a disk
-# image for both processors. A tag v<version> also makes a GitHub release of
-# the image.
+# image for both processors, signed. A tag v<version> also sends the image
+# through Apple's notary service and makes a GitHub release of it; "Run
+# workflow" with the box ticked notarizes without a release.
 #
-# Signing and notarizing read five secrets of the repository (Settings,
-# Secrets and variables, Actions), named as in Sunderstone and Translocator.
-# Without them the image is signed for the runner only, and macOS opens it
-# elsewhere only after it is allowed by hand. Added later, they mend a
-# release that is there already: run its workflow again.
+# Signing reads five secrets of the repository (Settings, Secrets and
+# variables, Actions), named as in Sunderstone and Translocator. Without them
+# the image is signed for the runner only, and a tag fails. They are put there
+# by macos/set-secrets.sh.
 #
 #   MACOS_CERTIFICATE           the "Developer ID Application" certificate
 #                               with its key, a .p12 in base64
@@ -71,7 +71,10 @@ jobs:
           echo "sign=$sign" >> "$GITHUB_OUTPUT"
           echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
           echo "signing: $sign, notarizing: $notarize"
-          [ "$sign" = yes ] || echo "::warning::no signing secrets: macOS opens this disk image only after it is allowed by hand"
+          if [ "$RELEASE" = true ] && [ "$notarize" = no ]; then
+            echo "::error::a release needs the signing secrets, see the top of ci.yml"; exit 1
+          fi
+          [ "$sign" = yes ] || echo "::warning::no signing secrets: the disk image is only good for tests"
 
       - name: Rust
         run: |

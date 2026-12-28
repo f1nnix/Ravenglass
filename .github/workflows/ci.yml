@@ -46,8 +46,8 @@ env:
 jobs:
   app:
     name: Tests and the Mac build
-    # The one image with Xcode 27.
-    runs-on: xcode-27
+    # The Mac mini, in ~/actions-runners. GitHub has Xcode 27 as xcode-27.
+    runs-on: mac-mini
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

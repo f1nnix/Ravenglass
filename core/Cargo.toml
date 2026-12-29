@@ -5,7 +5,7 @@ members = ["ravenglass-text", "ravenglass-app", "ravenglass-runtime", "ravenglas
 
 [workspace.package]
 edition = "2024"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 publish = false
 

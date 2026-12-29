@@ -61,6 +61,26 @@ impl Request {
     fn key(&self) -> (String, String, u64) {
         (self.address.clone(), self.project.to_lowercase(), self.number)
     }
+
+    pub fn is(&self, other: &Request) -> bool {
+        self.key() == other.key()
+    }
+
+    /// What is kept of it is kept under this, whatever folder it is read in.
+    pub fn name(&self) -> String {
+        let (address, project, number) = self.key();
+        format!("{address}/{project}!{number}")
+    }
+
+    /// All of it is compared, not a part that the user chose.
+    pub fn is_whole(&self, range: &Range) -> bool {
+        let from_its_beginning = match &range.from {
+            Point::Branch(_) => true,
+            Point::Rev(rev) => self.base.as_ref() == Some(rev),
+            _ => false,
+        };
+        from_its_beginning && range.to == Point::Now
+    }
 }
 
 /// Why a request is in the list; the first of these come first.

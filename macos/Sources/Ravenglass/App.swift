@@ -60,9 +60,11 @@ import RavenglassRust
         return w
     }
 
+    func window(of path: String) -> ReviewWindow? { windows.first { $0.folder == path } }
+
     /// In the window that has it, in an empty one, or in a new one.
     func open(_ path: String) {
-        if let w = windows.first(where: { $0.folder == path }) { w.makeKeyAndOrderFront(nil); return }
+        if let w = window(of: path) { w.makeKeyAndOrderFront(nil); return }
         let w = windows.first { $0.state?.stage == .empty || $0.state?.stage == .failed } ?? newWindow()
         w.open(path)
         w.makeKeyAndOrderFront(nil)

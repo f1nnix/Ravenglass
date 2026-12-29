@@ -201,6 +201,8 @@ pub struct Model {
     /// What is written at GitLab.
     pub(crate) threads: Threads,
     last_saved: String,
+    /// The same of the request.
+    last_shared: String,
     nap: bool,
     pub(crate) stale: bool,
 }
@@ -321,6 +323,8 @@ impl Model {
             Event::GetIn(folder) => self.get_in(folder, out),
             Event::GetCopy => self.get_copy(out),
             Event::GetLatest => self.get_latest(out),
+            Event::Follow => self.follow_request(out),
+            Event::CatchUp => self.catch_up(out),
             Event::Comment { old, line } => self.comment(old, line, out),
             Event::TypeComment(text) => self.type_comment(text, out),
             Event::SendComment { turning } => self.send_comment(turning, out),
@@ -365,7 +369,8 @@ impl Model {
             Reply::Remotes { round, remotes } => self.remotes(round, &remotes, out),
             Reply::Web { round, address, asked, answer } => self.web(round, address, asked, answer, out),
             Reply::Placed { round, request, folder, result } => self.placed(round, request, folder, result, out),
-            Reply::Prior { placed, request, text } => self.prior(placed, &request, text.as_deref(), out),
+            Reply::Read { serial, name, text } if serial == self.serial => self.caught_up(&name, text.as_deref(), out),
+            Reply::Prior { placed, request, here, text, before } => self.prior(placed, &request, here, text.as_deref(), before.as_deref(), out),
             Reply::Versions { draft, look, at, answer } => self.versions(draft, look, at, &answer, out),
             Reply::Spot { draft, look, result } => self.spotted(draft, look, result, out),
             Reply::Commented { draft, answer } => self.commented(draft, &answer, out),
@@ -390,7 +395,7 @@ impl Model {
 
     // ----- a folder and what of it is compared --------------------------------
 
-    fn open_folder(&mut self, path: String, range: Option<Range>, out: &mut Out) {
+    pub(crate) fn open_folder(&mut self, path: String, range: Option<Range>, out: &mut Out) {
         self.save(out);
         self.count += 1;
         *self = Model { phase: Phase::Opening, path: path.clone(), asked: range, serial: self.count, count: self.count, reveal: self.reveal, nap: self.nap, hub: std::mem::take(&mut self.hub), threads: self.threads.of_another_folder(), ..Model::default() };
@@ -469,6 +474,7 @@ impl Model {
             path: old.path,
             saved: old.saved,
             last_saved: old.last_saved,
+            last_shared: old.last_shared,
             nap: old.nap,
             hub: old.hub,
             threads: old.threads,
@@ -996,6 +1002,38 @@ impl Model {
 
     // ----- what was read ----------------------------------------------------------
 
+    pub(crate) fn catch_up(&mut self, out: &mut Out) {
+        let (Some(request), Some(range)) = (&self.saved.request, &self.range) else { return };
+        if self.phase == Phase::Review && request.is_whole(range) {
+            let (serial, name) = (self.serial, request.name());
+            out.load_for(name.clone(), move |text| Reply::Read { serial, name, text });
+        }
+    }
+
+    fn caught_up(&mut self, name: &str, text: Option<&str>, out: &mut Out) {
+        let last = Saved::parse(name, text).reviews.into_iter().next();
+        for (path, hash) in last.iter().flat_map(|l| &l.read) {
+            if self.read.contains_key(path) || !self.exists(path) {
+                continue;
+            }
+            // One that isn't loaded yet is looked at when it is.
+            if self.files.get(&**path).and_then(|f| f.facts).is_some_and(|f| f.hash != *hash) {
+                self.again.insert(path.clone());
+                continue;
+            }
+            self.read.insert(path.clone(), *hash);
+            self.again.remove(path);
+            if let Some(note) = last.as_ref().and_then(|l| l.said.get(path)) {
+                self.said.insert(path.clone(), *note);
+            }
+        }
+        self.stale = true;
+        // The other window has written into the file of this folder.
+        self.last_saved.clear();
+        self.touch(out);
+        self.say(Toast::Moved);
+    }
+
     fn set_read(&mut self, path: &str, read: bool) {
         let Some(facts) = self.files.get(path).and_then(|f| f.facts) else { return };
         if read {
@@ -1160,10 +1198,10 @@ impl Model {
         }
     }
 
-    fn save(&mut self, out: &mut Out) {
+    pub(crate) fn save(&mut self, out: &mut Out) {
         let (Phase::Review, Some(repo), Some(range)) = (&self.phase, &self.repo, &self.range) else { return };
         let known = |p: &str| self.exists(p);
-        self.saved.put(Review {
+        let review = Review {
             branch: repo.branch.clone(),
             range: range.clone(),
             read: self.read.clone(),
@@ -1176,11 +1214,18 @@ impl Model {
             all: self.all,
             show_read: self.show_read,
             fold: self.fold,
-        });
+        };
+        self.saved.put(review.clone());
+        let shared = self.saved.request.clone().filter(|r| r.is_whole(range)).map(|r| Saved { root: r.name(), reviews: vec![review], request: Some(r), drafts: self.saved.drafts.clone(), heard: self.saved.heard });
         let Ok(text) = serde_json::to_string(&self.saved) else { return };
         if text != self.last_saved {
             out.save(repo.root.clone(), text.clone());
             self.last_saved = text;
+        }
+        // Its next version may be in another folder.
+        if let Some(text) = shared.as_ref().and_then(|s| serde_json::to_string(s).ok()).filter(|t| *t != self.last_shared) {
+            out.save(shared.map(|s| s.root).unwrap_or_default(), text.clone());
+            self.last_shared = text;
         }
     }
 

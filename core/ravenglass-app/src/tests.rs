@@ -1576,3 +1576,28 @@ fn a_thread_whose_file_is_not_here_is_on_the_page() {
     s.send(Event::Refresh);
     assert_eq!((s.talk().threads.len(), s.counted()), (2, vec![(TALK.to_string(), 2, false), ("gone.rs".to_string(), 1, false)]));
 }
+
+#[test]
+fn what_was_read_of_a_request_is_put_together() {
+    let range = Range::new(Point::Branch("main".into()), Point::Now);
+    let review = |read: &[(&str, u64)], again: &[&str]| saved::Review {
+        read: read.iter().map(|(p, h)| (p.to_string(), *h)).collect(),
+        again: again.iter().map(|p| p.to_string()).collect(),
+        ..saved::Review::new(None, range.clone())
+    };
+    let put = |own: Option<saved::Review>, last: Option<saved::Review>, is_same: bool| {
+        let mut here = saved::Saved { reviews: own.into_iter().collect(), ..Default::default() };
+        here.take_over(saved::Saved { reviews: last.into_iter().collect(), ..Default::default() }, Some("cards".into()), range.clone(), is_same);
+        let r = here.find(Some("cards"), Some(&range)).unwrap().clone();
+        (r.read.into_iter().collect::<Vec<_>>(), r.again)
+    };
+    let own = || Some(saved::Review { branch: Some("cards".into()), ..review(&[("a", 1), ("b", 1)], &[]) });
+    let last = || Some(review(&[("a", 2), ("c", 2)], &["b", "d"]));
+    let all = |a| vec![("a".to_string(), a), ("b".to_string(), 1), ("c".to_string(), 2)];
+    // The folder has a newer version: the last that was read is likelier it.
+    assert_eq!(put(own(), last(), false), (all(2), vec!["d".to_string()]));
+    // It is as it was: so are its own marks.
+    assert_eq!(put(own(), last(), true), (all(1), vec!["d".to_string()]));
+    assert_eq!(put(own(), None, false).0.len(), 2);
+    assert_eq!(put(None, None, false), (vec![], vec![]));
+}

@@ -351,6 +351,8 @@ pub struct Snapshot {
     /// Open the folder `placed` when this changes.
     pub placed_serial: u64,
     pub placed: String,
+    /// In this window, with `Follow`: it is what is read here.
+    pub placed_here: bool,
     pub toast_serial: u64,
     pub toast: Option<ToastKind>,
 }
@@ -590,6 +592,7 @@ impl Snapshot {
             asking: v.asking,
             placed_serial: v.placed.as_ref().map_or(0, |p| p.0),
             placed: v.placed.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+            placed_here: v.placed.as_ref().is_some_and(|p| p.2),
             toast_serial: v.toast.map_or(0, |t| t.0),
             toast: v.toast.map(|t| match t.1 {
                 app::Toast::End { unread } => ToastKind::End { unread },

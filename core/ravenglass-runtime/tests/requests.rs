@@ -221,6 +221,91 @@ fn a_worktree_with_its_branch_is_the_one_to_read() {
     assert_eq!(w.get(&app), w.made());
 }
 
+/// The request changes three files; two of them are read, and then the author
+/// changes one of these.
+fn half_read(w: &World, there: &App) {
+    // Nobody has written there.
+    w.say("projects/shop%2Fweb/merge_requests/1/discussions", 200, "[]");
+    there.until("the review", |v| v.phase == Phase::Review && v.open.is_some() && v.changed == 3 && !v.loading);
+    for path in ["a.rs", "c.rs"] {
+        there.runtime.send(Event::SetRead { path: path.into(), read: true });
+    }
+    there.until("two are read", |v| v.read == 2);
+    w.push("more", "a.rs", "1\ntwo\nthree\n");
+}
+
+fn left(v: &ViewModel) -> Vec<(String, bool)> {
+    v.rows.iter().filter(|r| !r.folder && !r.path.is_empty()).map(|r| (r.path.to_string(), r.again)).collect()
+}
+
+#[test]
+fn what_was_read_stays_read_in_the_latest_version() {
+    let w = World::new();
+    w.push("two more", "c.rs", "c\n");
+    w.push("and more", "d.rs", "d\n");
+    let changed = [("a.rs".to_string(), true), ("d.rs".to_string(), false)];
+
+    // In the folder of the request itself.
+    let app = w.open(&w.web.at);
+    let there = w.open(&w.get(&app));
+    half_read(&w, &there);
+    // Somebody works on its branch meanwhile, and has the latest version.
+    w.web.git("fetch -q origin cards");
+    w.web.git("worktree add -q -b cards ../agent FETCH_HEAD");
+    there.runtime.send(Event::GetLatest);
+    there.until("the latest", |v| v.toast.is_some_and(|t| t.1 == Toast::Moved) && v.palette.is_none());
+    let v = there.until("one is to be read again", |v| v.read == 1 && !v.loading);
+    assert_eq!((left(&v), v.placed), (changed.to_vec(), None));
+}
+
+#[test]
+fn what_was_read_goes_along_into_another_folder() {
+    let w = World::new();
+    w.push("two more", "c.rs", "c\n");
+    w.push("and more", "d.rs", "d\n");
+    // The branch is in a worktree of the user's, which is never moved.
+    w.web.git("fetch -q origin cards");
+    w.web.git("worktree add -q -b cards ../agent FETCH_HEAD");
+    let app = w.open(&w.web.at);
+    let at = w.get(&app);
+    assert_eq!(at, w.dev.join("agent"));
+    let there = w.open(&at);
+    half_read(&w, &there);
+    there.runtime.send(Event::Comment { old: false, line: 1 });
+    there.runtime.send(Event::TypeComment("Why two?".into()));
+    there.runtime.send(Event::GetLatest);
+    let (_, to, here) = there.until("another folder", |v| v.placed.is_some() && v.palette.is_none()).placed.unwrap();
+    assert_eq!((PathBuf::from(&to), here), (w.made(), true));
+    // The same window goes on there, at the same file, with what was typed.
+    there.runtime.send(Event::Follow);
+    let v = there.until("the review", |v| v.repo.as_ref().is_some_and(|r| r.root == to) && v.phase == Phase::Review && v.open.as_ref().is_some_and(|o| o.doc.is_some() && !o.drafts.is_empty()) && !v.loading);
+    assert_eq!((left(&v), v.toast.map(|t| t.1)), (vec![("a.rs".to_string(), true), ("d.rs".to_string(), false)], Some(Toast::Moved)));
+    assert_eq!(v.open.map(|o| (o.path.to_string(), o.drafts)), Some(("a.rs".into(), vec![(false, 1)])));
+    // The user's worktree is as it was, and what was typed isn't there twice.
+    assert_eq!(run(&at, &["rev-parse", "--abbrev-ref", "HEAD"]), "cards");
+    let v = w.open(&at).until("the old one", |v| v.phase == Phase::Review && v.open.as_ref().is_some_and(|o| o.doc.is_some()) && !v.loading);
+    assert_eq!((v.read, v.open.map(|o| o.drafts.len())), (2, Some(0)));
+}
+
+#[test]
+fn a_request_chosen_from_the_list_remembers_what_was_read() {
+    let w = World::new();
+    w.push("two more", "c.rs", "c\n");
+    w.push("and more", "d.rs", "d\n");
+    w.web.git("fetch -q origin cards");
+    w.web.git("worktree add -q -b cards ../agent FETCH_HEAD");
+    let app = w.open(&w.web.at);
+    let there = w.open(&w.get(&app));
+    half_read(&w, &there);
+    // That window is closed. The request is chosen anew in another one, and
+    // is in another folder by now.
+    there.runtime.shutdown();
+    let to = w.get(&app);
+    assert_eq!((to.clone(), app.runtime.view().placed.unwrap().2), (w.made(), false));
+    let v = w.open(&to).until("the review", |v| v.phase == Phase::Review && v.open.is_some() && !v.loading);
+    assert_eq!(left(&v), [("a.rs".to_string(), true), ("d.rs".to_string(), false)]);
+}
+
 #[test]
 fn a_folder_that_was_thrown_away_is_made_again() {
     let w = World::new();

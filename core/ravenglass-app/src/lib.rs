@@ -127,6 +127,11 @@ pub enum Event {
     GetCopy,
     /// The merge request of this folder, as it is now.
     GetLatest,
+    /// Its latest version is in another folder: on with it there.
+    Follow,
+    /// That folder is in this window already, and the request was read in
+    /// another one: its marks are taken from there.
+    CatchUp,
     /// A comment on a line of the open file; `old`: of its old text. On the
     /// page of the merge request it is about all of it.
     Comment { old: bool, line: u32 },
@@ -183,8 +188,11 @@ pub enum Reply {
     Remotes { round: u64, remotes: Vec<Remote> },
     Web { round: u64, address: String, asked: Asked, answer: WebAnswer },
     Placed { round: u64, request: Arc<Request>, folder: Option<String>, result: Result<Placed, PlaceError> },
+    /// What was read of a request, wherever that was.
+    Read { serial: u64, name: String, text: Option<String> },
     /// What was kept about the folder a request was put into.
-    Prior { placed: Placed, request: Arc<Request>, text: Option<String> },
+    /// `text`: of that folder; `before`: of the request, wherever it was read.
+    Prior { placed: Placed, request: Arc<Request>, here: bool, text: Option<String>, before: Option<String> },
     /// The versions of the merge request, for the line of a comment.
     Versions { draft: u64, look: u64, at: Where, answer: WebAnswer },
     Spot { draft: u64, look: u64, result: Result<Spot, SpotError> },
@@ -252,6 +260,14 @@ impl Out {
 
     pub fn load_for(&mut self, root: String, reply: impl FnOnce(Option<String>) -> Reply + Send + 'static) {
         self.0.push(Command::request_from_shell(StoreOp::Load { root }).then_send(move |text| Event::Shell(Box::new(reply(text)))));
+    }
+
+    pub fn load_both(&mut self, one: String, other: String, reply: impl FnOnce(Option<String>, Option<String>) -> Reply + Send + 'static) {
+        self.0.push(Command::new(|ctx| async move {
+            let one = ctx.request_from_shell(StoreOp::Load { root: one }).await;
+            let other = ctx.request_from_shell(StoreOp::Load { root: other }).await;
+            ctx.send_event(Event::Shell(Box::new(reply(one, other))));
+        }));
     }
 
     pub fn web(&mut self, op: WebOp, reply: impl FnOnce(WebAnswer) -> Reply + Send + 'static) {

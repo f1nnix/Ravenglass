@@ -323,6 +323,9 @@ import RavenglassRust
         case "bubbles": window.tree.rows.filter { $0.threads > 0 || $0.isWritten }.map { "\($0.name) \($0.threads)\($0.isWritten ? " written" : "")" }.joined(separator: ", ")
         case "writing": "\(window.box.hasFocus)"
         case "folder": window.folder ?? ""
+        case "windows": "\(AppDelegate.shared.windows.count)"
+        // Files that changed since they were read.
+        case "again": window.tree.rows.filter { $0.isAgain && !$0.isFolder && !$0.isTalk }.map(\.name).joined(separator: " ")
         case "link": link
         case "copies": Settings.copies.joined(separator: " ")
         case "accounts": Settings.accounts.map { "\($0.user)" }.joined(separator: " ")

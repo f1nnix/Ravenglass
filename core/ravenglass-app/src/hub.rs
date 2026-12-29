@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 
+use crate::comments::Draft;
 use crate::model::{Model, Palette, PaletteKind, Phase, Toast};
 use crate::ops::*;
 use crate::requests::{self, Account, Found, Request, RequestRow, Why};
-use crate::saved::{Review, Saved};
+use crate::saved::Saved;
 use crate::view::PaletteRow;
 use crate::{Out, Reply};
 
@@ -19,8 +20,11 @@ pub struct Hub {
     pub getting: Option<Arc<Request>>,
     /// Its whole project is, for there was no copy of it.
     pub copying: bool,
-    /// A folder with a request is ready to be opened.
-    pub placed: Option<(u64, String)>,
+    /// A folder with a request is ready to be opened; `true`: it is the one
+    /// that is read here, and this window goes along.
+    pub placed: Option<(u64, String, bool)>,
+    /// Comments that aren't sent, and are in that folder now.
+    moved: Vec<Draft>,
     /// Folders where a copy of a project may be.
     folders: Vec<String>,
     /// The account and the project of the folder that is open.
@@ -295,8 +299,10 @@ impl Model {
                 if placed.state == PlacedState::Kept {
                     self.say(Toast::Kept);
                 }
+                let here = self.phase == Phase::Review && placed.state != PlacedState::Kept && self.saved.request.as_ref().is_some_and(|r| r.is(&request));
+                self.save(out);
                 // The window that opens it finds its review there.
-                out.load_for(placed.root.clone(), move |text| Reply::Prior { placed, request, text });
+                out.load_both(placed.root.clone(), request.name(), move |text, before| Reply::Prior { placed, request, here, text, before });
             }
             Err(e) => {
                 self.hub.trouble = Some(match (e, folder) {
@@ -310,16 +316,26 @@ impl Model {
         self.fill_palette();
     }
 
-    pub(crate) fn prior(&mut self, placed: Placed, request: &Request, text: Option<&str>, out: &mut Out) {
+    pub(crate) fn prior(&mut self, placed: Placed, request: &Request, here: bool, text: Option<&str>, before: Option<&str>, out: &mut Out) {
         let mut saved = Saved::parse(&placed.root, text);
         saved.request = Some(request.clone());
-        let range = request.range(placed.target);
-        let review = saved.find(placed.branch.as_deref(), Some(&range)).cloned();
-        saved.put(review.unwrap_or_else(|| Review::new(placed.branch, range)));
+        let is_same = placed.state == PlacedState::Same;
+        saved.take_over(Saved::parse(&request.name(), before), placed.branch, request.range(placed.target), is_same);
+        self.hub.moved = saved.drafts.clone();
         if let Ok(text) = serde_json::to_string(&saved) {
             out.save(placed.root.clone(), text);
         }
         self.count += 1;
-        self.hub.placed = Some((self.count, placed.root));
+        self.hub.placed = Some((self.count, placed.root, here));
+    }
+
+    /// The shell says so, because another window may have that folder.
+    pub(crate) fn follow_request(&mut self, out: &mut Out) {
+        let Some((_, root, true)) = self.hub.placed.clone() else { return };
+        // Here they would be sent a second time.
+        let moved = std::mem::take(&mut self.hub.moved);
+        self.saved.drafts.retain(|d| !moved.iter().any(|m| m.is(d)));
+        self.open_folder(root, None, out);
+        self.say(Toast::Moved);
     }
 }

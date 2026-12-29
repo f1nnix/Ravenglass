@@ -1,0 +1,94 @@
+# A merge request is read in the user's own worktree with its branch, and its
+# next version is in another folder: the same window goes on there, and what
+# was read and hasn't changed stays read. The server is Scripts/gitlab.py.
+open $SHOP
+light light
+run git fetch -q origin gift-cards && git worktree add -q -b gift-cards ../agent FETCH_HEAD
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key return
+window 2
+until stage review
+light light
+run test "$(basename "$PWD")" = agent
+expect files Sources/Billing/GiftCard.swift Sources/Billing/Invoice.swift
+expect path Sources/Billing/GiftCard.swift
+key r
+until read 1
+do nextFile:
+until path Sources/Billing/Invoice.swift
+wait
+key r
+until read 2
+# Something is typed, and isn't sent.
+point 500 137
+key c
+wait
+type Before the tax or after it?
+wait
+key esc
+wait
+run test "$(git branch --show-current)" = gift-cards
+do getLatest:
+until toast This is the latest version
+expect read 2
+expect windows 2
+run cd ../author && git switch -q gift-cards && echo "// more" >> Sources/Billing/Invoice.swift && git -c user.name=B -c user.email=b@example.com commit -qam more && git push -q origin HEAD:refs/merge-requests/42/head
+do getLatest:
+until toast This is the latest version now
+until again Invoice.swift
+wait
+expect windows 2
+run test "$(basename "$PWD")" = mr-42 && grep -q more Sources/Billing/Invoice.swift
+expect title !42 Gift cards pay for an order
+expect read 1
+expect files Sources/Billing/Invoice.swift
+expect path Sources/Billing/Invoice.swift
+expect bubbles Invoice.swift 1 written
+buttons
+shot latest
+# The user's worktree is as it was.
+run test "$(git -C ../../agent branch --show-current)" = gift-cards && ! grep -q more ../../agent/Sources/Billing/Invoice.swift
+# Both folders have a window: the marks go to the one with the latest version.
+key shift+r
+wait
+do previousFile:
+until path Sources/Billing/GiftCard.swift
+wait
+key r
+until read 0
+window 1
+open $SHOP/../agent
+expect read 2
+do getLatest:
+wait 1000
+window 2
+until toast This is the latest version now
+until read 1
+expect again Invoice.swift
+expect windows 2
+run test "$(basename "$PWD")" = mr-42
+# From now on it is this folder that is brought to the latest version.
+key shift+r
+run cd ../../author && echo "// and more" >> Sources/Billing/GiftCard.swift && git -c user.name=B -c user.email=b@example.com commit -qam "and more" && git push -q origin HEAD:refs/merge-requests/42/head
+wait 2600
+do getLatest:
+until toast This is the latest version now
+until again GiftCard.swift Invoice.swift
+expect windows 2
+expect read 0
+run test "$(basename "$PWD")" = mr-42 && grep -q "and more" Sources/Billing/GiftCard.swift
+# It is known the next time too.
+again
+until stage review
+wait
+expect again GiftCard.swift Invoice.swift
+expect bubbles Invoice.swift 1 written

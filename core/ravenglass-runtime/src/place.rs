@@ -276,17 +276,27 @@ fn put(git: &Git, remote: &Remote, request: &Request, patience: Duration) -> Res
     let has = |new: &str, old: &str| git.is(&["merge-base", "--is-ancestor", old, new]);
 
     let all = trees(&writer.ask(&["worktree", "list", "--porcelain", "-z"])?);
+    let main = if git.common_dir.file_name().is_some_and(|f| f == ".git") { git.common_dir.parent().unwrap_or(&git.common_dir) } else { &git.common_dir };
+    let mut home = main.as_os_str().to_owned();
+    home.push(".worktrees");
+    let short = if name == "origin" { format!("mr-{n}") } else { format!("mr-{}-{n}", name.replace('/', "-")) };
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    // The folder we made for it is the one that is read: it goes on there,
+    // whoever else has the latest version.
+    let is_made_for_it = |p: &Path| {
+        let called = p.file_name().unwrap_or_default().to_string_lossy();
+        p.parent() == Some(&real(Path::new(&home))) && called.strip_prefix(&short).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|i| i.parse::<u32>().is_ok()))
+    };
+    if let Some(t) = all.iter().find(|t| t.branch.is_none() && real(&t.path) == real(&git.root) && is_made_for_it(&real(&t.path))) {
+        return renew(git, program, t, &latest, before.as_deref()).map(|state| placed(&t.path, None, state));
+    }
+
     // Its branch is worked on in a worktree: that is the folder to read.
     let work = all.iter().skip(1).find(|t| t.branch.is_some() && t.branch == request.source && t.path.is_dir() && has(&t.head, &latest));
     if let Some(t) = work {
         return Ok(placed(&t.path, t.branch.clone(), PlacedState::Same));
     }
 
-    let main = if git.common_dir.file_name().is_some_and(|f| f == ".git") { git.common_dir.parent().unwrap_or(&git.common_dir) } else { &git.common_dir };
-    let mut home = main.as_os_str().to_owned();
-    home.push(".worktrees");
-    let short = if name == "origin" { format!("mr-{n}") } else { format!("mr-{}-{n}", name.replace('/', "-")) };
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
     let mut at = Path::new(&home).join(&short);
     for i in 2..100 {
         match all.iter().find(|t| real(&t.path) == real(&at)) {

@@ -55,6 +55,13 @@ pub struct Draft {
     spot: Looked,
 }
 
+impl Draft {
+    pub fn is(&self, other: &Draft) -> bool {
+        let all = |d: &Draft| (d.path.clone(), d.old, d.line, d.text.clone(), d.reply.clone(), d.edits);
+        all(self) == all(other)
+    }
+}
+
 /// Where the line is in the request.
 #[derive(Clone, Debug, Default)]
 enum Looked {

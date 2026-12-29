@@ -93,6 +93,34 @@ impl Saved {
         self.reviews.iter().find(|r| r.branch.as_deref() == branch && range.is_none_or(|x| r.range == *x))
     }
 
+    /// A request is read here from now on: what was read of it wherever that
+    /// was, and what isn't sent, goes along. A mark is of what a file
+    /// contained, so it holds for the files that are the same. `is_same`: the
+    /// folder is as it was, so what was read in it is what it has.
+    pub fn take_over(&mut self, before: Saved, branch: Option<String>, range: Range, is_same: bool) {
+        let own = self.find(branch.as_deref(), Some(&range)).cloned();
+        let last = before.reviews.into_iter().next();
+        let mut review = last.or_else(|| own.clone()).unwrap_or_else(|| Review::new(None, range.clone()));
+        for (path, hash) in own.iter().flat_map(|o| &o.read) {
+            if is_same || !review.read.contains_key(path) {
+                review.read.insert(path.clone(), *hash);
+                match own.as_ref().and_then(|o| o.said.get(path)) {
+                    Some(note) => review.said.insert(path.clone(), *note),
+                    None => review.said.remove(path),
+                };
+            }
+        }
+        let Review { read, again, .. } = &mut review;
+        again.retain(|path| !read.contains_key(path));
+        self.put(Review { branch, range, ..review });
+        self.heard = self.heard.max(before.heard);
+        for d in before.drafts {
+            if !self.drafts.iter().any(|x| x.is(&d)) {
+                self.drafts.push(d);
+            }
+        }
+    }
+
     pub fn put(&mut self, review: Review) {
         self.reviews.retain(|r| !(r.branch == review.branch && r.range == review.range));
         self.reviews.insert(0, review);

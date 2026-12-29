@@ -58,6 +58,10 @@ pub enum Input {
     Reply { thread: String },
     Edit { thread: String, note: u64 },
     Resolve { thread: String, resolved: bool },
+    /// Open `placed` in this window.
+    Follow,
+    /// To the window that has it already.
+    CatchUp,
     Approve { yes: bool },
     ToggleThread { thread: String },
     Watched { seen: bool },
@@ -120,6 +124,8 @@ impl From<Input> for Event {
             I::DeleteComment => Event::DeleteComment,
             I::Edit { thread, note } => Event::Edit { thread, note },
             I::Resolve { thread, resolved } => Event::Resolve { thread, resolved },
+            I::Follow => Event::Follow,
+            I::CatchUp => Event::CatchUp,
             I::Approve { yes } => Event::Approve(yes),
             I::CloseComment => Event::CloseComment,
             I::Reply { thread } => Event::Reply(thread),

@@ -55,7 +55,7 @@ pub struct ViewModel {
     /// GitLab hasn't answered everything yet.
     pub asking: bool,
     /// Open this folder, when the number changes.
-    pub placed: Option<(u64, String)>,
+    pub placed: Option<(u64, String, bool)>,
     pub toast: Option<(u64, Toast)>,
     /// Why what was chosen can't be compared.
     pub refused: Option<ListError>,

@@ -217,7 +217,13 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             placed = s.placedSerial
             if let copy, !Settings.copies.contains(copy) { Settings.copies.append(copy) }
             copy = nil
-            AppDelegate.shared.open(s.placed)
+            let there = AppDelegate.shared.window(of: s.placed)
+            if s.placedHere, there == nil {
+                send(.follow)
+            } else {
+                AppDelegate.shared.open(s.placed)
+                if s.placedHere { there?.send(.catchUp) }
+            }
         }
         onTake?()
     }

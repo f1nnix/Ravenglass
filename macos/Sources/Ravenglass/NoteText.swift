@@ -14,12 +14,20 @@ import RavenglassRust
             let said = [Words.ago(n.time)] + (i == 0 ? about(t) : [])
             let head = NSMutableAttributedString(string: n.author, attributes: [.font: Island.Text.rowStrong.font, .foregroundColor: Look.now.text.ns])
             head.append(NSAttributedString(string: "  " + said.joined(separator: " · ") + "\n", attributes: [.font: Island.Text.small.font, .foregroundColor: Look.now.dim.ns]))
+            if n.isMine {
+                head.insert(NSAttributedString(string: " · ", attributes: [.font: Island.Text.small.font, .foregroundColor: Look.now.dim.ns]), at: head.length - 1)
+                head.insert(NSAttributedString(string: tr("Change"), attributes: [.font: Island.Text.small.font, .foregroundColor: Look.now.dim.ns, .link: "\(edit)\(n.id)"]), at: head.length - 1)
+            }
             head.addAttribute(.paragraphStyle, value: style(before: i > 0 ? Island.Page.between : 0, after: 2), range: NSRange(location: 0, length: head.length))
             out.append(head)
             out.append(body(n.text))
         }
         return out
     }
+
+    /// Where the word by a comment of one's own leads. Nothing that is written
+    /// in a comment can: those are addresses of pages.
+    static let edit = "edit:"
 
     /// What has to be known about its place.
     static func about(_ t: ThreadItem) -> [String] {
@@ -80,14 +88,14 @@ import RavenglassRust
             if intent.contains(.stronglyEmphasized) { a[.font] = Island.Text.rowStrong.font }
             if intent.contains(.emphasized), let f = a[.font] as? NSFont { a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
             if intent.contains(.strikethrough) { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let link = (r.link ?? r.imageURL).flatMap(safe) { a[.link] = link }
+            if let link = (r.link ?? r.imageURL).flatMap(safe) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
             out.append(NSAttributedString(string: String(read[r.range].characters), attributes: a))
         }
         // An address that is written as it is.
         let all = NSRange(location: 0, length: out.length)
         addresses?.enumerateMatches(in: out.string, range: all) { m, _, _ in
             guard let m, let link = m.url.flatMap(safe), out.attribute(.link, at: m.range.location, effectiveRange: nil) == nil else { return }
-            out.addAttribute(.link, value: link, range: m.range)
+            out.addAttributes([.link: link, .foregroundColor: Look.now.accent.ns], range: m.range)
         }
         return out
     }

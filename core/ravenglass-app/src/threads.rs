@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use ravenglass_text::{Doc, GONE, Kind};
 
+use crate::acts::{Act, Approval};
 use crate::comments::{CommentTrouble, Draft};
 use crate::model::{Model, Toast};
 use crate::ops::*;
@@ -26,6 +27,7 @@ pub struct Thread {
     pub spot: Spot,
     /// At least one.
     pub notes: Vec<Note>,
+    pub can_resolve: bool,
     pub is_resolved: bool,
 }
 
@@ -49,7 +51,7 @@ pub struct Threads {
     /// GitLab has answered.
     is_known: bool,
     /// Answers to an earlier question have another number.
-    round: u64,
+    pub(crate) round: u64,
     asking: bool,
     /// The pages that are here already.
     coming: Vec<Thread>,
@@ -62,6 +64,12 @@ pub struct Threads {
     seeking: HashSet<(u64, String)>,
     /// Folded by the user, or unfolded if they are resolved.
     turned: BTreeSet<String>,
+    /// What is on its way to GitLab, by its number, and why the last such
+    /// thing wasn't done.
+    pub(crate) doing: Vec<(u64, Act)>,
+    pub undone: Option<CommentTrouble>,
+    /// `None`: it isn't known, or there is no such thing there.
+    pub approval: Option<Approval>,
 }
 
 /// A document, and the threads that are to be found in it.
@@ -139,6 +147,15 @@ impl Model {
         }
     }
 
+    /// It is folded when it is resolved, and unfolded when it is open again,
+    /// whatever was done to it before.
+    pub(crate) fn set_resolved(&mut self, id: &str, resolved: bool) {
+        if let Some(t) = self.threads.all.iter_mut().find(|t| t.id == id) {
+            t.is_resolved = resolved;
+            self.threads.turned.remove(id);
+        }
+    }
+
     pub(crate) fn unfold_thread(&mut self, id: &str) {
         if self.threads.all.iter().any(|t| t.id == id && !self.is_unfolded(t)) {
             self.toggle_thread(id.into());
@@ -179,7 +196,7 @@ impl Model {
     }
 
     /// Who the user is at the server of the request.
-    fn user(&self) -> Option<String> {
+    pub(crate) fn user(&self) -> Option<String> {
         let address = &self.saved.request.as_ref()?.address;
         self.hub.accounts.iter().find(|a| a.address == *address).map(|a| a.user.clone())
     }
@@ -205,6 +222,7 @@ impl Model {
         self.threads.coming.clear();
         if !self.hub.accounts.iter().any(|a| a.address == request.address) {
             let address = request.address.clone();
+            self.threads.approval = None;
             return self.no_threads(CommentTrouble::NoAccount { address });
         }
         self.threads.asking = true;
@@ -214,7 +232,7 @@ impl Model {
     fn ask_page(&mut self, page: u32, out: &mut Out) {
         let Some(request) = &self.saved.request else { return };
         let (round, path) = (self.threads.round, requests::threads(&request.project, request.number, page));
-        out.web(WebOp { address: request.address.clone(), path, body: None }, move |answer| Reply::Threads { round, page, answer });
+        out.web(WebOp { address: request.address.clone(), method: Method::Get, path, body: None }, move |answer| Reply::Threads { round, page, answer });
     }
 
     pub(crate) fn threads_came(&mut self, round: u64, page: u32, answer: &WebAnswer, out: &mut Out) {
@@ -230,6 +248,7 @@ impl Model {
                 (self.threads.trouble, self.threads.is_known) = (None, true);
                 let all = std::mem::take(&mut self.threads.coming);
                 self.take_threads(all, out);
+                self.ask_approval(round, out);
             }
             None => {
                 let trouble = self.refusal(answer, false);
@@ -279,6 +298,8 @@ impl Model {
         if all == self.threads.all {
             return;
         }
+        let is_as_before = |id: &String| all.iter().find(|t| t.id == *id).is_some_and(|t| self.threads.all.iter().any(|b| b.id == t.id && b.is_resolved == t.is_resolved));
+        self.threads.turned.retain(is_as_before);
         self.threads.all = all;
         self.threads.found.retain(|id, _| seen.contains(id));
         self.stale = true;
@@ -293,16 +314,15 @@ impl Model {
         let is_here = |d: &Draft| {
             let there = |t: &&Thread| d.reply.as_ref().map_or(*t.spot.new_path == *d.path || *t.spot.old_path == *d.path, |r| *r == t.id);
             let is_it = |n: &Note, after: u64| n.id > after && n.user == user && n.text.trim() == d.text.trim();
+            if let (Some(thread), Some(edits)) = (&d.reply, d.edits) {
+                return d.unsure && !d.is_sending && all.iter().filter(|t| t.id == *thread).flat_map(|t| &t.notes).any(|n| n.id == edits && n.text.trim() == d.text.trim());
+            }
             d.unsure && !d.is_sending && d.after.is_some_and(|after| all.iter().filter(there).flat_map(|t| &t.notes).any(|n| is_it(n, after)))
         };
-        let here: Vec<u64> = self.saved.drafts.iter().filter(|d| is_here(d)).map(|d| d.id).collect();
-        if here.is_empty() {
-            return;
+        if self.drop_drafts(is_here) {
+            self.stale = true;
+            self.touch(out);
         }
-        self.saved.drafts.retain(|d| !here.contains(&d.id));
-        self.writing = self.writing.filter(|w| !here.contains(w));
-        self.stale = true;
-        self.touch(out);
     }
 
     // ----- their places -----------------------------------------------------------
@@ -367,10 +387,19 @@ impl Model {
 
     pub(crate) fn put_note(&mut self, thread: &str, note: Note) -> bool {
         let Some(t) = self.threads.all.iter_mut().find(|t| t.id == thread) else { return false };
-        if t.notes.iter().all(|n| n.id != note.id) {
-            t.notes.push(note);
+        match t.notes.iter_mut().find(|n| n.id == note.id) {
+            Some(n) => *n = note,
+            None => t.notes.push(note),
         }
         true
+    }
+
+    pub(crate) fn remove_note(&mut self, thread: &str, note: u64) {
+        if let Some(t) = self.threads.all.iter_mut().find(|t| t.id == thread) {
+            t.notes.retain(|n| n.id != note);
+        }
+        self.threads.all.retain(|t| !t.notes.is_empty());
+        self.drop_drafts(|d| d.edits == Some(note));
     }
 
     /// A thread on a line that was taken away is seen only with that line.

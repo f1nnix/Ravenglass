@@ -68,20 +68,22 @@ final class GitLab: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     // ----- asking -------------------------------------------------------------------
 
     /// What the core asks, in the name of the account there.
-    func ask(_ address: String, _ path: String, body: String?) -> WebReply {
+    func ask(_ address: String, _ method: String, _ path: String, body: String?) -> WebReply {
         guard let token = Tokens.token(address) else { return WebReply(status: 401, body: Data(), trouble: nil, neverLeft: true) }
-        return ask(address, path, token: token, body: body)
+        return ask(address, path, token: token, method, body: body)
     }
 
-    /// Waits for the answer: never on the main thread. A `body` is sent, and
-    /// only once: without an answer nobody knows whether it has arrived.
-    func ask(_ address: String, _ path: String, token: String?, body: String? = nil) -> WebReply {
+    /// Waits for the answer: never on the main thread. What changes something
+    /// there is sent only once: without an answer nobody knows whether it has
+    /// arrived.
+    func ask(_ address: String, _ path: String, token: String?, _ method: String = "GET", body: String? = nil) -> WebReply {
         guard let url = URL(string: "\(address)/api/v4/\(path)") else { return WebReply(status: 0, body: Data(), trouble: address, neverLeft: true) }
         var r = URLRequest(url: url)
         if let token { r.setValue(token, forHTTPHeaderField: "PRIVATE-TOKEN") }
         r.setValue("application/json", forHTTPHeaderField: "Accept")
+        r.httpMethod = method
         if let body {
-            (r.httpMethod, r.httpBody) = ("POST", Data(body.utf8))
+            r.httpBody = Data(body.utf8)
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let done = DispatchSemaphore(value: 0)
@@ -107,7 +109,7 @@ final class GitLab: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     /// into a question, and the answer to that would be taken for a yes.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let (from, to) = (task.originalRequest?.url, request.url)
-        completionHandler(task.originalRequest?.httpMethod != "POST" && from?.scheme == to?.scheme && from?.host() == to?.host() && from?.port == to?.port ? request : nil)
+        completionHandler(task.originalRequest?.httpMethod == "GET" && from?.scheme == to?.scheme && from?.host() == to?.host() && from?.port == to?.port ? request : nil)
     }
 
     // ----- signing in ---------------------------------------------------------------

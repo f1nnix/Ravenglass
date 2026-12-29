@@ -36,10 +36,10 @@ pub trait CoreHost: Send + Sync {
     fn changed(&self);
 
     /// Asks GitLab for `<address>/api/v4/<path>` with the token of the
-    /// account there, and waits for the answer; with a `body`, JSON, sends
-    /// it there, once. Called on a thread of its own. The token stays on the
+    /// account there, and waits for the answer; all but a
+    /// `GET` change something there, and are sent once, with `body`, JSON. Called on a thread of its own. The token stays on the
     /// shell's side.
-    fn web(&self, address: String, path: String, body: Option<String>) -> WebReply;
+    fn web(&self, address: String, method: String, path: String, body: Option<String>) -> WebReply;
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -65,7 +65,7 @@ impl Ui for HostUi {
     }
 
     fn web(&self, op: &WebOp) -> WebAnswer {
-        let r = self.host.web(op.address.clone(), op.path.clone(), op.body.clone());
+        let r = self.host.web(op.address.clone(), op.method.name().into(), op.path.clone(), op.body.clone());
         WebAnswer { status: r.status, body: r.body, trouble: r.trouble, never_left: r.never_left }
     }
 }

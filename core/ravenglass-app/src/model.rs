@@ -73,6 +73,11 @@ pub enum Toast {
     NotSent,
     /// The threads can't be got: `Threads::trouble` says why.
     NoThreads,
+    /// The user agreed to the merge request, or took that back.
+    Approved,
+    NotApproved,
+    /// GitLab didn't do it: `Threads::undone` says why.
+    NotDone,
 }
 
 /// Where a file is to be opened.
@@ -301,7 +306,11 @@ impl Model {
             Event::GetLatest => self.get_latest(out),
             Event::Comment { old, line } => self.comment(old, line, out),
             Event::TypeComment(text) => self.type_comment(text, out),
-            Event::SendComment => self.send_comment(out),
+            Event::SendComment { turning } => self.send_comment(turning, out),
+            Event::DeleteComment => self.delete_comment(out),
+            Event::Edit { thread, note } => self.edit(thread, note, out),
+            Event::Resolve { thread, resolved } => self.resolve(thread, resolved, out),
+            Event::Approve(yes) => self.approve(yes, out),
             Event::CloseComment => self.put_away(),
             Event::Reply(thread) => self.reply(thread, out),
             Event::ToggleThread(thread) => self.toggle_thread(thread),
@@ -345,6 +354,8 @@ impl Model {
             Reply::Commented { draft, answer } => self.commented(draft, &answer, out),
             Reply::Threads { round, page, answer } => self.threads_came(round, page, &answer, out),
             Reply::Seats { doc, threads, seats } => self.seats(doc, threads, seats, out),
+            Reply::Done { id, answer } => self.done(id, &answer, out),
+            Reply::Approval { round, answer } => self.approval_came(round, &answer),
             Reply::Changed => self.list(out),
             Reply::Slept(Nap::Save) => {
                 self.nap = false;
@@ -1118,7 +1129,7 @@ impl Model {
         let tree: &Tree = &listing.tree;
         let open = self.open.as_ref().map(|o| &*o.path);
         let waiting = self.waiting();
-        let written: BTreeSet<&str> = self.saved.drafts.iter().filter(|d| !d.text.trim().is_empty()).map(|d| &*d.path).collect();
+        let written: BTreeSet<&str> = self.saved.drafts.iter().filter(|d| self.is_begun(d)).map(|d| &*d.path).collect();
         let rows = tree.rows(self.all, open, &self.folders, |n| self.is_hidden(&n.path)).into_iter().map(|r| {
             let n = &tree.nodes[r.node as usize];
             let change = n.change.and_then(|c| listing.changes.get(c as usize));

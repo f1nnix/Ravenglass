@@ -15,6 +15,7 @@
 //! * [`saved`]: what is kept until the next time;
 //! * [`fuzzy`]: finding by a few letters.
 
+pub mod acts;
 pub mod comments;
 pub mod fuzzy;
 pub mod hub;
@@ -33,6 +34,7 @@ use crux_core::macros::effect;
 use crux_core::render::{RenderOperation, render};
 use crux_core::{App, Command};
 
+pub use acts::Approval;
 pub use comments::CommentTrouble;
 pub use hub::{Asked, HubTrouble};
 pub use model::{Model, PaletteKind, Phase, Reveal, Seen, Target, Toast};
@@ -120,13 +122,23 @@ pub enum Event {
     Comment { old: bool, line: u32 },
     /// An answer in a thread of the open file.
     Reply(String),
+    /// Change a comment of one's own in a thread of the open file.
+    Edit { thread: String, note: u64 },
+    /// A thread is resolved, or it is open again.
+    Resolve { thread: String, resolved: bool },
+    /// Agree to the merge request, or take that back.
+    Approve(bool),
     /// Fold a thread, or unfold it.
     ToggleThread(String),
     /// The window can be seen, or it can't.
     Watched(bool),
     /// What is in its box now.
     TypeComment(String),
-    SendComment,
+    /// `turning`: and then the thread it answers in is resolved, or open
+    /// again if it was.
+    SendComment { turning: bool },
+    /// The one that is in the box to be changed goes from GitLab.
+    DeleteComment,
     /// The box goes, what was typed stays.
     CloseComment,
     Shell(Box<Reply>),
@@ -171,6 +183,9 @@ pub enum Reply {
     /// document.
     Threads { round: u64, page: u32, answer: WebAnswer },
     Seats { doc: u64, threads: Vec<(String, Spot)>, seats: Vec<Seat> },
+    /// What came of an `Act`.
+    Done { id: u64, answer: WebAnswer },
+    Approval { round: u64, answer: WebAnswer },
     Changed,
     Slept(Nap),
 }

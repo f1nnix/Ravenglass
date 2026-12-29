@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use ravenglass_text::Doc;
 
+use crate::acts::{Act, Approval};
 use crate::comments::{CommentTrouble, Draft};
 use crate::hub::HubTrouble;
 use crate::model::{Model, PaletteKind, Phase, Reveal, Toast};
@@ -55,8 +56,14 @@ pub struct ViewModel {
     pub toast: Option<(u64, Toast)>,
     /// Why what was chosen can't be compared.
     pub refused: Option<ListError>,
-    /// Why the threads can't be got.
+    /// Why the threads can't be got, and why GitLab didn't do something.
     pub missing: Option<CommentTrouble>,
+    pub undone: Option<CommentTrouble>,
+    pub approval: Option<Approval>,
+    /// It is on its way there, or back.
+    pub is_approving: bool,
+    /// The name the user has at the GitLab of the request.
+    pub user: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,7 +123,10 @@ pub struct ThreadView {
     pub moved: bool,
     /// It is about the file, not about a line.
     pub of_file: bool,
+    pub can_resolve: bool,
     pub is_resolved: bool,
+    /// It is on its way to be the other of the two.
+    pub is_turning: bool,
     pub is_unfolded: bool,
     /// An answer was begun, and isn't sent.
     pub has_draft: bool,
@@ -133,6 +143,8 @@ pub struct CommentView {
     pub text: String,
     /// The thread it answers in.
     pub reply: Option<String>,
+    /// The comment there it is to take the place of.
+    pub edits: Option<u64>,
     /// In whose name.
     pub user: String,
     pub is_sending: bool,
@@ -157,10 +169,11 @@ pub enum PaletteRow {
 
 fn comment(m: &Model, d: &Draft) -> CommentView {
     let address = m.saved.request.as_ref().map(|r| r.address.clone()).unwrap_or_default();
-    let user = m.hub.accounts.iter().find(|a| a.address == address).map(|a| a.user.clone()).unwrap_or_default();
+    let user = m.user().unwrap_or_default();
+    let is_sending = d.is_sending || m.is_doing(|a| matches!(a, Act::Delete { note, .. } if Some(*note) == d.edits));
     let unsure = (d.unsure && !d.is_sending).then_some(CommentTrouble::Unsure { address, why: String::new() });
     let (old, line) = m.place_of(d);
-    CommentView { id: d.id, old, line, text: d.text.clone(), reply: d.reply.clone(), user, is_sending: d.is_sending, trouble: d.trouble.clone().or(unsure) }
+    CommentView { id: d.id, old, line, text: d.text.clone(), reply: d.reply.clone(), edits: d.edits, user, is_sending, trouble: d.trouble.clone().or(unsure) }
 }
 
 pub fn view(m: &Model) -> ViewModel {
@@ -201,7 +214,7 @@ pub fn view(m: &Model) -> ViewModel {
                 again: m.again.contains(&*o.path),
                 position: m.position(),
                 takes_comments: o.doc.as_ref().is_some_and(|d| m.takes_comments(&o.path, d)),
-                drafts: m.saved.drafts.iter().filter(|d| *d.path == *o.path && !d.text.trim().is_empty()).map(|d| m.place_of(d)).collect(),
+                drafts: m.saved.drafts.iter().filter(|d| *d.path == *o.path && m.is_begun(d)).map(|d| m.place_of(d)).collect(),
                 comment: m.saved.drafts.iter().find(|d| Some(d.id) == m.writing && *d.path == *o.path).map(|d| comment(m, d)),
                 threads: m.seated().into_iter().map(|(t, s)| ThreadView {
                     id: t.id.clone(),
@@ -209,9 +222,11 @@ pub fn view(m: &Model) -> ViewModel {
                     line: s.line,
                     moved: s.moved,
                     of_file: t.spot.old_line.or(t.spot.new_line).is_none(),
+                    can_resolve: t.can_resolve,
                     is_resolved: t.is_resolved,
+                    is_turning: m.is_doing(|a| matches!(a, Act::Resolve { thread, .. } if *thread == t.id)),
                     is_unfolded: m.is_unfolded(t),
-                    has_draft: m.saved.drafts.iter().any(|d| d.reply.as_ref() == Some(&t.id) && !d.text.trim().is_empty()),
+                    has_draft: m.saved.drafts.iter().any(|d| d.reply.as_ref() == Some(&t.id) && d.edits.is_none() && m.is_begun(d)),
                     notes: t.notes.clone(),
                 }).collect(),
             }
@@ -228,5 +243,9 @@ pub fn view(m: &Model) -> ViewModel {
         toast: m.toast,
         refused: m.refused.clone(),
         missing: m.threads.trouble.clone(),
+        undone: m.threads.undone.clone(),
+        approval: m.threads.approval.clone(),
+        is_approving: m.is_doing(|a| matches!(a, Act::Approve(_))),
+        user: m.user(),
     }
 }

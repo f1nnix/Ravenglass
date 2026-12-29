@@ -140,7 +140,7 @@ expect thread-says
 shot threads-folded
 click 322 117
 wait
-expect thread-says Ann Lee just now|Why not var?
+expect thread-says Ann Lee just now · Change|Why not var?
 # Whole lines go sideways under it, and a narrow window makes it narrow.
 size 640 440
 do toggleWrap:
@@ -162,4 +162,4 @@ press Unfold the thread
 size 1180 780
 again
 until bubbles GiftCard.swift 1
-expect thread-says Ann Lee just now|Why not var?
+expect thread-says Ann Lee just now · Change|Why not var?

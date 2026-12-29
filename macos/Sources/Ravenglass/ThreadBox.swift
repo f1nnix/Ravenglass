@@ -9,6 +9,10 @@ import RavenglassRust
 final class ThreadBox: NSView, Styled {
     var onToggle: () -> Void = {}
     var onReply: () -> Void = {}
+    /// It is to be resolved, or open again.
+    var onResolve: (Bool) -> Void = { _ in }
+    /// A comment of the user's own is to be changed.
+    var onEdit: (UInt64) -> Void = { _ in }
     /// A key that isn't for a text that is only read.
     var onKey: (NSEvent) -> Void = { _ in }
 
@@ -26,7 +30,7 @@ final class ThreadBox: NSView, Styled {
 
     private(set) var fit: Fit?
     private let text = ThreadText(ThreadText.container())
-    private let reply = WordButton(""), fold = IconButton("chevron.up", size: Island.Icon.small), row = FoldedThread()
+    private let reply = WordButton(""), resolve = WordButton(""), fold = IconButton("chevron.up", size: Island.Icon.small), row = FoldedThread()
 
     private static let x = Island.Page.blockX, y = Island.Page.blockY
 
@@ -39,11 +43,13 @@ final class ThreadBox: NSView, Styled {
         layer?.cornerRadius = Island.Radius.block
         layer?.borderWidth = Island.Stroke.line
         layer?.masksToBounds = true
-        for v in [text, reply, fold, row] as [NSView] { addSubview(v) }
+        for v in [text, reply, resolve, fold, row] as [NSView] { addSubview(v) }
         fold.name(tr("Fold the thread"))
         fold.onPress = { [weak self] in self?.onToggle() }
         row.onPress = { [weak self] in self?.onToggle() }
         reply.onPress = { [weak self] in self?.onReply() }
+        resolve.onPress = { [weak self] in if let t = self?.fit?.item { self?.onResolve(!t.isResolved) } }
+        text.onEdit = { [weak self] in self?.onEdit($0) }
         text.onKey = { [weak self] in self?.onKey($0) }
         restyle()
     }
@@ -54,7 +60,7 @@ final class ThreadBox: NSView, Styled {
         layer?.backgroundColor = Look.now.host
         layer?.borderColor = Look.now.line
         text.selectedTextAttributes = [.backgroundColor: Look.now.selection.ns]
-        text.linkTextAttributes = [.foregroundColor: Look.now.accent.ns, .cursor: NSCursor.pointingHand]
+        text.linkTextAttributes = [.cursor: NSCursor.pointingHand]
     }
 
     // ----- its size -----------------------------------------------------------------
@@ -91,6 +97,8 @@ final class ThreadBox: NSView, Styled {
         let isOpen = f.item.isUnfolded
         (row.isHidden, text.isHidden, fold.isHidden, reply.isHidden) = (isOpen, !isOpen, !isOpen, !isOpen || f.isAnswered)
         reply.title = tr(f.item.hasDraft ? "Finish the Reply" : "Reply")
+        resolve.title = tr(f.item.isResolved ? "Reopen" : "Resolve")
+        (resolve.isHidden, resolve.isEnabled) = (reply.isHidden || !f.item.canResolve, !f.item.isTurning)
         if isOpen {
             Self.shape(text.textContainer!, f.width)
             if was?.text !== f.text { text.textStorage?.setAttributedString(f.text) }
@@ -110,6 +118,7 @@ final class ThreadBox: NSView, Styled {
         fold.frame = NSRect(x: bounds.width - 4 - Island.Button.width, y: 4, width: Island.Button.width, height: Island.Button.height)
         // Its words stand in line with the text over them.
         reply.frame = NSRect(x: Self.x - Island.Button.pad - 2, y: f.height - 4 - Island.Button.height, width: reply.fit.width, height: Island.Button.height)
+        resolve.frame = NSRect(x: reply.frame.maxX + 2, y: reply.frame.minY, width: resolve.fit.width, height: Island.Button.height)
     }
 
     /// Between its parts it is no code.
@@ -171,6 +180,7 @@ private final class FoldedThread: Pressable {
 /// Text that is read and copied.
 private final class ThreadText: NSTextView, NSTextViewDelegate {
     var onKey: (NSEvent) -> Void = { _ in }
+    var onEdit: (UInt64) -> Void = { _ in }
 
     /// Of an older kind, which can be measured without a view.
     static func container() -> NSTextContainer {
@@ -199,7 +209,7 @@ private final class ThreadText: NSTextView, NSTextViewDelegate {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        (link as? URL).map { AppDelegate.shared.openLink($0) }
+        if let own = link as? String { UInt64(own.dropFirst(NoteText.edit.count)).map(onEdit) } else { (link as? URL).map { AppDelegate.shared.openLink($0) } }
         return true
     }
 

@@ -12,7 +12,7 @@ private final class Listener: CoreHost, @unchecked Sendable {
     func changed() {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.window?.take() } }
     }
-    func web(address: String, path: String, body: String?) -> WebReply { GitLab.shared.ask(address, path, body: body) }
+    func web(address: String, method: String, path: String, body: String?) -> WebReply { GitLab.shared.ask(address, method, path, body: body) }
 }
 
 final class ReviewWindow: NSWindow, NSWindowDelegate {
@@ -125,13 +125,17 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         sidebar.head.onPress = { [weak self] in self?.send(.palettePoints) }
         sidebar.all.onPress = { [weak self] in self?.toggleAll(nil) }
         sidebar.done.onPress = { [weak self] in self?.toggleDone(nil) }
+        sidebar.approve.onPress = { [weak self] in self?.approve(nil) }
+        sidebar.agree.onPress = { [weak self] in self?.approve(nil) }
         code.send = { [weak self] in self?.send($0) }
         code.onKey = { [weak self] in self?.handle($0) ?? false }
         code.makeMenu = { [weak self] in self?.codeMenu($0) }
         code.onComment = { [weak self] in self?.write(at: $0) }
         code.onReply = { [weak self] in self?.send(.reply(thread: $0)) }
         code.box.onType = { [weak self] in self?.send(.typeComment(text: $0)) }
-        code.box.onSend = { [weak self] in self?.send(.sendComment) }
+        code.onEdit = { [weak self] in self?.send(.edit(thread: $0, note: $1)) }
+        code.box.onSend = { [weak self] in self?.send(.sendComment(turning: $0)) }
+        code.box.onDelete = { [weak self] in self?.send(.deleteComment) }
         code.box.onClose = { [weak self] in self?.send(.closeComment) }
         code.box.onRemedy = { [weak self] in self?.remedy($0) }
         host.start.onBegin = { [weak self] in self?.send(.begin) }
@@ -189,6 +193,9 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             case .commented: toast.say(tr("The comment is sent"))
             case .notSent: toast.say(tr("The comment may not have arrived. Its text is kept at its line"))
             case let .noThreads(trouble): toast.say(RangeWords.noThreads(trouble))
+            case .approved: toast.say(tr("You approved the merge request"))
+            case .notApproved: toast.say(tr("Your approval is taken back"))
+            case let .notDone(trouble): toast.say(RangeWords.notDone(trouble))
             }
         }
         if was?.stage != s.stage { arrange() }
@@ -444,7 +451,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             c(Settings.isSidebarHidden ? "Show the List" : "Hide the List", "⌃⌘S", ReviewWindow.toggleSidebar), c("Find in This File…", "⌘F", ReviewWindow.find),
             Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
             c("Open a Merge Request…", "⇧⌘M", ReviewWindow.openRequest), c("GitLab Accounts…", "", ReviewWindow.showAccounts),
-        ] + (state?.request == nil ? [] : [c("Comment on the Line…", "C", ReviewWindow.comment), c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
+        ] + (state?.request == nil ? [] : [c("Comment on the Line…", "C", ReviewWindow.comment)] + (canApprove ? [c(state?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request", "", ReviewWindow.approve)] : []) + [c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
     }
 
     // ----- what the user can do -------------------------------------------------------------------
@@ -490,6 +497,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         if !handle(event) { super.keyDown(with: event) }
     }
 
+    /// The system beeps then. The checks press keys that do nothing, too, and
+    /// somebody may be sitting there.
+    override func noResponder(for selector: Selector) {
+        if !Script.isOn { super.noResponder(for: selector) }
+    }
+
     /// One key for the whole review: to the end of a long change, then on.
     private func readOn(_ forward: Bool) {
         if isReading, code.page(forward: forward) { return }
@@ -529,6 +542,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     @objc func showAccounts(_ s: Any?) { begin(Settings.accounts.isEmpty ? .address : .all) }
     @objc func getLatest(_ s: Any?) { send(.getLatest) }
     @objc func showRequest(_ s: Any?) { state?.request.flatMap { URL(string: $0.link) }.map { AppDelegate.shared.openLink($0) } }
+    private var canApprove: Bool { state?.approval.map { ($0.canApprove || $0.isMine) && !$0.isBusy } ?? false }
+    @objc func approve(_ s: Any?) { if canApprove { send(.approve(yes: state?.approval?.isMine == false)) } }
     /// The box that is open, or one at the line that is read.
     @objc func comment(_ s: Any?) {
         if code.selectedText == nil, state?.open?.comment != nil, !code.box.isHidden { return code.box.focus() }
@@ -546,11 +561,11 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             // With the new token its place is asked for again.
             begin(.token(address)) { [weak self] in
                 guard let self, let c = state?.open?.comment else { return }
-                send(c.reply.map { .reply(thread: $0) } ?? .comment(old: c.at.old, line: c.at.line))
+                send(c.reply.map { t in c.edits.map { .edit(thread: t, note: $0) } ?? .reply(thread: t) } ?? .comment(old: c.at.old, line: c.at.line))
             }
         case .noVersion: getLatest(nil)
         case .unsure: showRequest(nil)
-        case .unreachable, .noRequest, .noThread, .notThere, .refused: break
+        case .unreachable, .noRequest, .noThread, .notThere, .newer, .notAllowed, .refused: break
         }
     }
 
@@ -572,6 +587,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case #selector(toggleOld), #selector(toggleOldAll), #selector(toggleBlock), #selector(toggleBlocks), #selector(find), #selector(findNext), #selector(findPrevious): return isText
         case #selector(goBack), #selector(readAndNext): return isReading
         case #selector(getLatest), #selector(showRequest): return s?.request != nil
+        case #selector(approve): i?.title = tr(s?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request"); return canApprove
         case #selector(comment): return isText && s?.open?.takesComments == true
         case #selector(nextChange), #selector(previousChange), #selector(nextFile), #selector(previousFile), #selector(goToFile), #selector(chooseRange): return has
         default: return super.validateUserInterfaceItem(item)
@@ -725,7 +741,9 @@ private final class Shield: NSView {
 private final class Sidebar: DragStrip {
     let head = Head()
     let tree = TreeView()
-    let all = IconButton("list.bullet.indent"), done = IconButton("checkmark.circle")
+    let all = IconButton("list.bullet.indent"), done = IconButton("checkmark.circle"), approve = IconButton("hand.thumbsup")
+    /// The same, where the reader is when all is read.
+    let agree = FilledButton(tr("Approve"))
     private let read = Label("", .number, { $0.dim }, align: .right)
     /// What `read` says, the longest first.
     private var said = [""]
@@ -737,9 +755,9 @@ private final class Sidebar: DragStrip {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        for v in [head, tree, all, done, read, nothing] { addSubview(v) }
+        for v in [head, tree, all, done, approve, read, nothing, agree] { addSubview(v) }
         nothing.stringValue = tr("Everything is read")
-        nothing.isHidden = true
+        for v in [nothing, approve, agree] as [NSView] { v.isHidden = true }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -751,6 +769,14 @@ private final class Sidebar: DragStrip {
         done.isLit = s.showRead
         done.name(tr(s.showRead ? "Hide read files" : "Show read files"), "⇧R")
         nothing.isHidden = !(s.changed > 0 && s.read == s.changed && tree.rows.isEmpty)
+        let a = s.approval, isMine = a?.isMine == true, who = a?.others ?? []
+        approve.isHidden = a == nil || !isMine && a?.canApprove != true
+        (approve.symbol, approve.isLit, approve.isEnabled) = (isMine ? "hand.thumbsup.fill" : "hand.thumbsup", isMine, a?.isBusy == false)
+        approve.name(tr(isMine ? "Take your approval back" : "Approve the merge request"))
+        if !who.isEmpty { approve.toolTip = "\(approve.toolTip ?? "")\n\(tr("Approved by %@", who.joined(separator: ", ")))" }
+        // Beside a comment that is being written there is a filled one already.
+        agree.isHidden = nothing.isHidden || approve.isHidden || isMine || s.open?.comment != nil
+        agree.isEnabled = approve.isEnabled
         // The number is what matters: in a narrow list it stands alone.
         said = s.changed > 0 ? [tr("%lld of %lld read", Int(s.read), Int(s.changed)), tr("%lld of %lld", Int(s.read), Int(s.changed))] : [""]
         needsLayout = true
@@ -765,7 +791,9 @@ private final class Sidebar: DragStrip {
         nothing.frame = NSRect(x: 10, y: top + (Island.Row.height - Island.Row.firstHeight) / 2, width: b.width - 20, height: Island.Row.firstHeight)
         all.frame.origin = NSPoint(x: 0, y: end - foot + 6)
         done.frame.origin = NSPoint(x: Island.Button.step, y: end - foot + 6)
-        let x = 2 * Island.Button.step + 4
+        approve.frame.origin = NSPoint(x: 2 * Island.Button.step, y: end - foot + 6)
+        agree.frame = NSRect(origin: NSPoint(x: 12, y: nothing.frame.maxY + 12), size: agree.fit)
+        let x = CGFloat(approve.isHidden ? 2 : 3) * Island.Button.step + 4
         for s in said {
             read.stringValue = s
             if read.wide <= b.width - x - Island.Row.count { break }
@@ -787,6 +815,8 @@ private final class Sidebar: DragStrip {
 
         func show(_ s: Snapshot) {
             (name.stringValue, branch.stringValue, range.stringValue) = (s.request.map { "!\($0.number)" } ?? s.name, s.request?.title ?? s.branch ?? "", RangeWords.short(s))
+            let approved = s.approval.map { $0.others.count + ($0.isMine ? 1 : 0) } ?? 0
+            if approved > 0 { range.stringValue += " · " + count("%lld approvals", approved) }
             setAccessibilityLabel("\(tr("Choose from what to what")): \(range.stringValue)")
             needsLayout = true
         }

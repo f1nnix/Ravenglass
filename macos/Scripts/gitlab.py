@@ -14,6 +14,9 @@ While FOLDER/silent is there, it takes comments and doesn't say so; while
 FOLDER/lost is, it neither takes them nor says anything. FOLDER/pid is for a
 script that wants it gone.
 
+While FOLDER/denied is there, the user may not resolve or approve. What is done
+to a thread, a comment or a request is in FOLDER/comments too.
+
 The request 42 has threads already. What a script writes into FOLDER/answer is
 Bea's answer in the last one, there the next time it is asked for them; with
 FOLDER/deleted the last one is gone.
@@ -148,13 +151,73 @@ def refuses(n, body):
     if (p.get("old_line"), p.get("new_line")) not in lines: return "400 Bad request - Note {:line_code=>[\"can't be blank\", \"must be a valid line code\"]}"
 
 
+# Who agreed to it, in the order they did.
+approved = {42: ["bea"], 41: []}
+
+
+def approvals(n):
+    by = [{"user": {"username": u, "name": people[u]}} for u in approved[n]]
+    return {"approved": True, "approved_by": by, "user_has_approved": "ann" in approved[n], "user_can_approve": "ann" not in approved[n]}
+
+
+def write(line):
+    with open(at / "comments", "a") as f: f.write(line + "\n")
+
+
 class Answers(BaseHTTPRequestHandler):
-    def do_POST(self):
+    def writes(self):
+        """What was sent and where; `None`: it was refused."""
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         token, path = self.headers.get("PRIVATE-TOKEN"), unquote(urlparse(self.path).path)
         if token not in ("test-token", "read-only") or (at / "expired").exists(): return self.say(401, {"message": "401 Unauthorized"})
         if token == "read-only": return self.say(403, {"error": "insufficient_scope", "error_description": "The request requires higher privileges than provided by the access token.", "scope": "api"})
+        return path.removeprefix("/api/v4/projects/shop/web/merge_requests/"), body
+
+    def at_note(self, path):
+        """The request, the thread and the note that a path leads to."""
+        n, _, rest = path.partition("/discussions/")
+        id, _, last = rest.partition("/notes/")
+        t = next((t for t in threads.get(int(n) if n.isdigit() else 0, []) if t["id"] == id), None)
+        return n, t, t and next((x for x in t["notes"] if str(x["id"]) == last), None), bool(last)
+
+    def do_PUT(self):
+        if not (sent := self.writes()): return
+        (n, t, x, is_note), body = self.at_note(sent[0]), json.loads(sent[1])
+        if not t or (is_note and not x): return self.say(404, {"message": "404 Not found"})
+        if is_note:
+            if x["author"]["username"] != "ann": return self.say(403, {"message": "403 Forbidden"})
+            write(f"{n} changed {json.dumps(body['body'], ensure_ascii=False)}")
+            with lock: x["body"] = body["body"]
+            return self.say(200, x)
+        if set(body) != {"resolved"} or not isinstance(body["resolved"], bool): return self.say(400, {"error": "resolved is invalid"})
+        if (at / "denied").exists(): return self.say(403, {"message": "403 Forbidden"})
+        write(f"{n} {'resolved' if body['resolved'] else 'reopened'}")
+        with lock:
+            for x in t["notes"]: x["resolved"] = body["resolved"]
+        self.say(200, t)
+
+    def do_DELETE(self):
+        if not (sent := self.writes()): return
+        n, t, x, _ = self.at_note(sent[0])
+        if not x: return self.say(404, {"message": "404 Not found"})
+        if x["author"]["username"] != "ann": return self.say(403, {"message": "403 Forbidden"})
+        write(f"{n} deleted {json.dumps(x['body'], ensure_ascii=False)}")
+        with lock:
+            t["notes"].remove(x)
+            if not t["notes"]: threads[int(n)].remove(t)
+        self.give(204, b"", "application/json")
+
+    def do_POST(self):
+        if not (sent := self.writes()): return
+        path, body = f"/api/v4/projects/shop/web/merge_requests/{sent[0]}", sent[1]
         for n in (42, 41):
+            for word, yes in (("approve", True), ("unapprove", False)):
+                if path != f"/api/v4/projects/shop/web/merge_requests/{n}/{word}": continue
+                if (at / "denied").exists() or yes == ("ann" in approved[n]): return self.say(401, {"message": "401 Unauthorized"})
+                if yes and json.loads(body).get("sha") != versions(n)[0]["head_commit_sha"]: return self.say(409, {"message": "SHA does not match HEAD of source branch"})
+                write(f"{n} {word}")
+                approved[n].append("ann") if yes else approved[n].remove("ann")
+                return self.say(201, approvals(n))
             if path == f"/api/v4/projects/shop/web/merge_requests/{n}/discussions":
                 if self.headers.get("Content-Type") != "application/json": return self.say(415, {"error": "The provided content-type is not supported."})
                 sent = json.loads(body)
@@ -197,6 +260,7 @@ class Answers(BaseHTTPRequestHandler):
         # Nobody is at port 1: git has to go another way.
         if path == "projects/shop/site": return self.say(200, {"path_with_namespace": "shop/site", "ssh_url_to_repo": "ssh://git@127.0.0.1:1/shop/site.git"})
         for n in (42, 41):
+            if path == f"projects/shop/web/merge_requests/{n}/approvals": return self.say(200, approvals(n))
             if path == f"projects/shop/web/merge_requests/{n}/versions": return self.say(200, versions(n))
             if path == f"projects/shop/web/merge_requests/{n}/discussions":
                 size, page = int(query.get("per_page", 20)), int(query.get("page", 1))

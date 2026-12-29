@@ -30,6 +30,12 @@ pub struct Draft {
     /// It answers in this thread.
     #[serde(default)]
     pub reply: Option<String>,
+    /// It is to stand in place of this comment of that thread.
+    #[serde(default)]
+    pub edits: Option<u64>,
+    /// Once it is there, the thread is resolved, or open again if it was.
+    #[serde(skip)]
+    turning: bool,
     /// It was sent, and there was no answer: it may be there.
     #[serde(default)]
     pub unsure: bool,
@@ -74,6 +80,10 @@ pub enum CommentTrouble {
     NoThread,
     /// GitLab doesn't know the commits of this folder.
     NoVersion,
+    /// There are commits in the request that aren't in this folder.
+    Newer,
+    /// The user may not do this.
+    NotAllowed,
     /// The line isn't in the request: it was written here, later.
     NotThere,
     /// What GitLab or git said.
@@ -118,9 +128,40 @@ impl Model {
         }
     }
 
+    /// The box is to be under this thread, with a comment of it.
+    pub(crate) fn edit(&mut self, thread: String, note: u64, out: &mut Out) {
+        let Some((path, Seat { old, line, .. })) = self.open.as_ref().map(|o| o.path.to_string()).zip(self.seat(&thread)) else { return };
+        let Some(text) = self.said_in(&thread, note).map(str::to_string) else { return };
+        self.show_line(old, line, out);
+        let id = self.take_up(Draft { path, old, line, text, reply: Some(thread), edits: Some(note), ..Draft::default() });
+        let trouble = self.signed_out();
+        if let Some(d) = self.draft(id).filter(|d| !d.is_sending) {
+            d.trouble = trouble;
+        }
+    }
+
+    fn said_in(&self, thread: &str, note: u64) -> Option<&str> {
+        let t = self.threads.all.iter().find(|t| t.id == thread)?;
+        t.notes.iter().find(|n| n.id == note).map(|n| &*n.text)
+    }
+
+    /// There is something in it that isn't at GitLab.
+    pub(crate) fn is_begun(&self, d: &Draft) -> bool {
+        let was = d.reply.as_ref().zip(d.edits).and_then(|(t, n)| self.said_in(t, n));
+        !d.text.trim().is_empty() && was != Some(&d.text)
+    }
+
+    /// `true`: there were some.
+    pub(crate) fn drop_drafts(&mut self, which: impl Fn(&Draft) -> bool) -> bool {
+        let gone: Vec<u64> = self.saved.drafts.iter().filter(|d| which(d)).map(|d| d.id).collect();
+        self.saved.drafts.retain(|d| !gone.contains(&d.id));
+        self.writing = self.writing.filter(|w| !gone.contains(w));
+        !gone.is_empty()
+    }
+
     /// The one that was begun there, or this new one, is in the box now.
     fn take_up(&mut self, new: Draft) -> u64 {
-        let same = |d: &Draft| d.path == new.path && d.reply == new.reply && (d.reply.is_some() || (d.old, d.line) == (new.old, new.line));
+        let same = |d: &Draft| d.path == new.path && (&d.reply, d.edits) == (&new.reply, new.edits) && (d.reply.is_some() || (d.old, d.line) == (new.old, new.line));
         if self.saved.drafts.iter().find(|d| same(d)).map(|d| d.id) != self.writing {
             self.put_away();
         }
@@ -136,7 +177,7 @@ impl Model {
         id
     }
 
-    fn signed_out(&self) -> Option<CommentTrouble> {
+    pub(crate) fn signed_out(&self) -> Option<CommentTrouble> {
         let request = self.saved.request.as_ref()?;
         (!self.hub.accounts.iter().any(|a| a.address == request.address)).then(|| CommentTrouble::NoAccount { address: request.address.clone() })
     }
@@ -147,27 +188,27 @@ impl Model {
     }
 
     pub(crate) fn type_comment(&mut self, text: String, out: &mut Out) {
-        if let Some(d) = self.writing.and_then(|id| self.draft(id)).filter(|d| !d.is_sending) {
-            // The list has a mark for a file with something written.
-            let was = std::mem::replace(&mut d.text, text).trim().is_empty();
-            let turns = was != d.text.trim().is_empty();
-            self.stale |= turns;
-            self.touch(out);
-        }
+        let Some(i) = self.saved.drafts.iter().position(|d| Some(d.id) == self.writing && !d.is_sending) else { return };
+        // The list has a mark for a file with something written.
+        let was = self.is_begun(&self.saved.drafts[i]);
+        self.saved.drafts[i].text = text;
+        self.stale |= was != self.is_begun(&self.saved.drafts[i]);
+        self.touch(out);
     }
 
     /// The box goes. What is in it is kept, if there is anything.
     pub(crate) fn put_away(&mut self) {
-        if let Some(id) = self.writing.take() {
-            self.saved.drafts.retain(|d| d.id != id || d.is_sending || !d.text.trim().is_empty());
+        let Some(i) = self.writing.take().and_then(|id| self.saved.drafts.iter().position(|d| d.id == id)) else { return };
+        let d = &self.saved.drafts[i];
+        if !d.is_sending && !self.is_begun(d) {
+            self.saved.drafts.remove(i);
         }
     }
 
-    pub(crate) fn send_comment(&mut self, out: &mut Out) {
+    pub(crate) fn send_comment(&mut self, turning: bool, out: &mut Out) {
         let Some(id) = self.writing else { return };
         let Some(d) = self.draft(id).filter(|d| !d.is_sending && !d.text.trim().is_empty()) else { return };
-        d.is_sending = true;
-        d.trouble = None;
+        (d.is_sending, d.turning, d.trouble) = (true, turning, None);
         if d.reply.is_some() {
             return match self.signed_out() {
                 None => self.post(id, out),
@@ -199,7 +240,7 @@ impl Model {
         }
         d.spot = Looked::Asked(look);
         let at = Where { path, old_path, old: d.old, line: d.line, doc };
-        out.web(WebOp { address: request.address, path: requests::versions(&request.project, request.number), body: None }, move |answer| Reply::Versions { draft: id, look, at, answer });
+        out.web(WebOp { address: request.address, method: Method::Get, path: requests::versions(&request.project, request.number), body: None }, move |answer| Reply::Versions { draft: id, look, at, answer });
     }
 
     fn is_asked(&mut self, id: u64, look: u64) -> bool {
@@ -246,9 +287,10 @@ impl Model {
         let Some(request) = self.saved.request.clone() else { return };
         let after = self.last_note();
         let Some(d) = self.draft(id) else { return };
-        let (path, body) = match (&d.reply, &d.spot) {
-            (Some(thread), _) => (requests::replies(&request.project, request.number, thread), requests::reply(&d.text)),
-            (None, Looked::Known(spot)) => (requests::discussions(&request.project, request.number), requests::comment(&d.text, spot)),
+        let (method, path, body) = match (&d.reply, d.edits, &d.spot) {
+            (Some(thread), Some(note), _) => (Method::Put, requests::note_at(&request.project, request.number, thread, note), requests::reply(&d.text)),
+            (Some(thread), None, _) => (Method::Post, requests::replies(&request.project, request.number, thread), requests::reply(&d.text)),
+            (None, _, Looked::Known(spot)) => (Method::Post, requests::discussions(&request.project, request.number), requests::comment(&d.text, spot)),
             _ => return,
         };
         // Until there is an answer, nobody knows. One that was sent in vain
@@ -256,21 +298,25 @@ impl Model {
         d.after = if d.unsure { d.after } else { after };
         d.unsure = true;
         self.touch(out);
-        out.web(WebOp { address: request.address, path, body: Some(body) }, move |answer| Reply::Commented { draft: id, answer });
+        out.web(WebOp { address: request.address, method, path, body: Some(body) }, move |answer| Reply::Commented { draft: id, answer });
     }
 
     pub(crate) fn commented(&mut self, id: u64, answer: &WebAnswer, out: &mut Out) {
         // 202: it was nothing but commands to GitLab, and it did them.
-        if matches!(answer.status, 201 | 202) {
-            let sent = self.saved.drafts.iter().position(|d| d.id == id).map(|i| self.saved.drafts.remove(i));
-            if self.writing == Some(id) {
-                self.writing = None;
-            }
-            if !sent.is_some_and(|d| self.stays(&d, answer)) {
+        // 200 may be somebody else's page, about signing in.
+        let is_changed = || answer.status == 200 && self.saved.drafts.iter().any(|d| d.id == id && d.edits.is_some()) && requests::read_note(&answer.body).is_some();
+        if matches!(answer.status, 201 | 202) || is_changed() {
+            let sent = self.saved.drafts.iter().find(|d| d.id == id).cloned();
+            self.drop_drafts(|d| d.id == id);
+            if !sent.as_ref().is_some_and(|d| self.stays(d, answer)) {
                 self.say(Toast::Commented);
             }
             self.stale = true;
             self.ask_threads_anew(out);
+            if let Some(thread) = sent.filter(|d| d.turning).and_then(|d| d.reply) {
+                let was = self.threads.all.iter().any(|t| t.id == thread && t.is_resolved);
+                self.resolve(thread, !was, out);
+            }
         } else {
             let reply = self.draft(id).is_some_and(|d| d.reply.is_some());
             let trouble = match self.refusal(answer, true) {

@@ -292,6 +292,7 @@ import RavenglassRust
         case "threads": o?.threads.map { t in "\(t.at.old ? "old " : "")\(t.at.line)\(t.isResolved ? " resolved" : "")\(t.isUnfolded ? "" : " folded") " + t.notes.map { "\($0.author): \($0.text.replacingOccurrences(of: "\n", with: "|"))" }.joined(separator: " / ") }.joined(separator: "; ") ?? ""
         // As they are read on the screen.
         case "thread-says": window.code.threads.values.filter { !$0.isHidden }.sorted { $0.frame.minY < $1.frame.minY }.map(\.says).joined(separator: "; ").replacingOccurrences(of: "\n", with: "|").split(separator: " ").joined(separator: " ")
+        case "approval": s?.approval.map { a in ([a.isMine ? "mine" : a.canApprove ? "can" : "cannot"] + a.others).joined(separator: ", ") } ?? ""
         case "chosen": (window.firstResponder as? NSTextView).map { ($0.string as NSString).substring(with: $0.selectedRange()) } ?? ""
         case "bubbles": window.tree.rows.filter { $0.threads > 0 || $0.isWritten }.map { "\($0.name) \($0.threads)\($0.isWritten ? " written" : "")" }.joined(separator: ", ")
         case "writing": "\(window.code.box.hasFocus)"

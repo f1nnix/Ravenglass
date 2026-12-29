@@ -61,6 +61,58 @@
         }
       }
     },
+    "%lld approvals": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld approval"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld approvals"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld одобрения"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld одобрений"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld одобрение"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld одобрения"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld changes": {
       "localizations": {
         "en": {
@@ -515,6 +567,46 @@
         }
       }
     },
+    "Approve": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Одобрить"
+          }
+        }
+      }
+    },
+    "Approve the Merge Request": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Одобрить запрос на слияние"
+          }
+        }
+      }
+    },
+    "Approve the merge request": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Одобрить запрос на слияние"
+          }
+        }
+      }
+    },
+    "Approved by %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Одобрили: %@"
+          }
+        }
+      }
+    },
     "As in the System": {
       "localizations": {
         "ru": {
@@ -541,6 +633,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Спрашиваем GitLab…"
+          }
+        }
+      }
+    },
+    "Change": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить"
+          }
+        }
+      }
+    },
+    "Change the comment": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить комментарий"
           }
         }
       }
@@ -721,6 +833,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тёмное"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить"
+          }
+        }
+      }
+    },
+    "Delete for Good": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить насовсем"
+          }
+        }
+      }
+    },
+    "Deleting…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удаляю…"
           }
         }
       }
@@ -1061,6 +1203,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Аккаунты GitLab"
+          }
+        }
+      }
+    },
+    "GitLab didn’t do it. %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitLab этого не сделал. %@"
+          }
+        }
+      }
+    },
+    "GitLab doesn’t let you do this. In the browser it may say why": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitLab не разрешает вам это сделать. В браузере может быть сказано, почему"
           }
         }
       }
@@ -1587,6 +1749,16 @@
         }
       }
     },
+    "Reopen": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть снова"
+          }
+        }
+      }
+    },
     "Reply": {
       "localizations": {
         "ru": {
@@ -1607,12 +1779,32 @@
         }
       }
     },
+    "Resolve": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отметить решённой"
+          }
+        }
+      }
+    },
     "Review": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Просмотр"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить"
           }
         }
       }
@@ -1633,6 +1825,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отправить"
+          }
+        }
+      }
+    },
+    "Send and Reopen": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить и открыть снова"
+          }
+        }
+      }
+    },
+    "Send and Resolve": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить и отметить решённой"
           }
         }
       }
@@ -1967,6 +2179,26 @@
         }
       }
     },
+    "Take Your Approval Back": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отозвать одобрение"
+          }
+        }
+      }
+    },
+    "Take your approval back": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отозвать одобрение"
+          }
+        }
+      }
+    },
     "That was the last change. %lld files aren’t read": {
       "localizations": {
         "en": {
@@ -2271,6 +2503,16 @@
         }
       }
     },
+    "This folder isn’t at the last commit of the merge request. Get the latest version first": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта папка не на последнем коммите запроса на слияние. Сначала получите последнюю версию"
+          }
+        }
+      }
+    },
     "This is the latest version": {
       "localizations": {
         "ru": {
@@ -2451,6 +2693,16 @@
         }
       }
     },
+    "You approved the merge request": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы одобрили запрос на слияние"
+          }
+        }
+      }
+    },
     "You are signed out of %@": {
       "localizations": {
         "ru": {
@@ -2461,12 +2713,22 @@
         }
       }
     },
-    "Your token for %@ can only read. To comment, it needs the scope api": {
+    "Your approval is taken back": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ваш токен для %@ даёт только читать. Чтобы комментировать, ему нужно право api"
+            "value": "Одобрение отозвано"
+          }
+        }
+      }
+    },
+    "Your token for %@ can only read. To write there, it needs the scope api": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш токен для %@ даёт только читать. Чтобы писать туда, ему нужно право api"
           }
         }
       }

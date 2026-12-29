@@ -86,15 +86,22 @@ enum RangeWords {
         switch t {
         case let .noAccount(address): tr("You are signed out of %@", GitLab.host(address))
         case let .denied(address): tr("%@ doesn’t accept the token", GitLab.host(address))
-        case let .readOnly(address): tr("Your token for %@ can only read. To comment, it needs the scope api", GitLab.host(address))
+        case let .readOnly(address): tr("Your token for %@ can only read. To write there, it needs the scope api", GitLab.host(address))
         case let .unreachable(address, message): tr("%@ can’t be reached. %@", GitLab.host(address), message)
         case let .unsure(address, message): tr("The comment was sent, but %@ didn’t answer. It may be there already: look before you send it again.", GitLab.host(address)) + (message.isEmpty ? "" : " " + message)
         case .noRequest: tr("There is no such merge request, or your account can’t see it")
         case .noThread: tr("This thread was deleted at GitLab")
         case .noVersion: tr("This folder isn’t at any version of the merge request that GitLab knows")
+        case .newer: tr("This folder isn’t at the last commit of the merge request. Get the latest version first")
+        case .notAllowed: tr("GitLab doesn’t let you do this. In the browser it may say why")
         case .notThere: tr("This line isn’t in the merge request, only in this folder")
         case let .refused(message): tr("The comment wasn’t sent. %@", message.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+    }
+
+    /// A thread that wasn't resolved, a request that wasn't approved.
+    static func notDone(_ t: CommentTrouble) -> String {
+        if case let .refused(message) = t { tr("GitLab didn’t do it. %@", message.trimmingCharacters(in: .whitespacesAndNewlines)) } else { trouble(t) }
     }
 
     /// Shorter: it is read in passing.

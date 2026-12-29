@@ -403,7 +403,7 @@ fn a_comment_is_sent_from_the_folder_of_the_request() {
     there.until("the review", |v| v.open.as_ref().is_some_and(|o| o.takes_comments));
     there.runtime.send(Event::Comment { old: false, line: 1 });
     there.runtime.send(Event::TypeComment("Why?".into()));
-    there.runtime.send(Event::SendComment);
+    there.runtime.send(Event::SendComment { turning: false });
     there.until("it is sent", |v| v.toast.is_some_and(|t| t.1 == Toast::Commented) && v.open.as_ref().is_some_and(|o| o.comment.is_none()));
     let sent = w.gitlab.1.lock().clone();
     assert_eq!(sent.len(), 1);

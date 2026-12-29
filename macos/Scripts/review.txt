@@ -1,0 +1,140 @@
+# What a reviewer does besides writing: a thread is resolved, their own
+# comment changed or deleted, the request approved. The server is
+# Scripts/gitlab.py.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key return
+window 2
+until stage review
+light light
+until bubbles Invoice.swift 1
+do nextFile:
+wait
+expect path Sources/Billing/Invoice.swift
+until approval can, Bea Moss
+# A thread is resolved where it stands: it is folded, and what is over it
+# stays.
+buttons
+hold
+press Resolve
+until bubbles
+wait
+held line 0
+held line 7
+expect thread-says Carl Lind After the tax, I think: a card is money, not a discount. 2 comments · resolved; Carl Lind Can an order be paid with the same card twice? GiftCard has no identity here, so nobody would notice. 2 comments · resolved
+run tail -1 ../../comments | grep -qx '42 resolved'
+shot review-resolved
+# And opened again.
+press Unfold the thread
+press Reopen
+until bubbles Invoice.swift 1
+run tail -1 ../../comments | grep -qx '42 reopened'
+front
+expect bubbles Invoice.swift 1
+do toggleRead:
+do toggleRead:
+wait
+# An answer resolves it in one step.
+press Reply
+type Then a card needs an identity
+wait
+buttons
+shot review-reply
+key shift+cmd+return
+until bubbles
+wait
+expect comment-at
+run tail -2 ../../comments | tr '\n' ' ' | grep -qx '42 answer "Then a card needs an identity" 42 resolved '
+expect thread-says Carl Lind After the tax, I think: a card is money, not a discount. 3 comments · resolved; Carl Lind Can an order be paid with the same card twice? GiftCard has no identity here, so nobody would notice. 2 comments · resolved
+# GitLab may not let the user.
+do previousFile:
+wait
+expect path Sources/Billing/GiftCard.swift
+click 304 137
+wait
+type Why not vra?
+key cmd+return
+until bubbles GiftCard.swift 1
+wait
+run touch ../../denied
+hold
+press Resolve
+until toast GitLab doesn’t let you do this. In the browser it may say why
+held line 4
+held line 5
+expect bubbles GiftCard.swift 1
+run rm ../../denied
+# A comment of one's own is changed in the box, under its thread.
+click 451 175
+wait
+expect comment Why not vra?
+expect hint
+expect writing true
+expect drafts
+held line 4
+buttons
+shot review-change
+click 370 248 3
+type Why not var?
+wait
+expect bubbles GiftCard.swift 1 written
+press Save
+until comment-at
+wait
+expect thread-says Ann Lee just now · Change|Why not var?
+run tail -1 ../../comments | grep -qx '42 changed "Why not var?"'
+expect bubbles GiftCard.swift 1
+# To delete it takes two words.
+click 451 175
+wait
+press Delete
+expect comment Why not var?
+shot review-delete
+buttons
+press Delete for Good
+until comment-at
+wait
+expect threads
+expect bubbles
+held line 4
+run tail -1 ../../comments | grep -qx '42 deleted "Why not var?"'
+# When all is read, that is the next step.
+do readAndNext:
+wait
+do readAndNext:
+wait
+expect read 2
+buttons
+light dark
+shot review-approve
+light light
+press Approve
+until approval mine, Bea Moss
+wait
+expect toast You approved the merge request
+run tail -1 ../../comments | grep -qx '42 approve'
+buttons
+shot review-approved
+press Take your approval back
+until approval can, Bea Moss
+expect toast Your approval is taken back
+# In a narrow list its buttons still have room.
+size 640 440
+buttons
+size 1180 780
+# What was read isn't what is there now.
+run git -c user.name=Ann -c user.email=ann@example.com commit -q --allow-empty -m 'Mine'
+front
+do approve:
+until toast This folder isn’t at the last commit of the merge request. Get the latest version first
+expect approval can, Bea Moss

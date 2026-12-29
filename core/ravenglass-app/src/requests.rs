@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::fuzzy;
+use crate::acts::Approval;
 use crate::ops::{Point, Range, Spot, Version, WebAnswer};
 use crate::threads::{Note, Thread};
 
@@ -112,6 +113,26 @@ pub fn threads(project: &str, number: u64, page: u32) -> String {
 /// Where an answer in a thread goes.
 pub fn replies(project: &str, number: u64, thread: &str) -> String {
     format!("{}/{}/notes", discussions(project, number), escaped(thread))
+}
+
+pub fn thread_at(project: &str, number: u64, thread: &str) -> String {
+    format!("{}/{}", discussions(project, number), escaped(thread))
+}
+
+pub fn note_at(project: &str, number: u64, thread: &str, note: u64) -> String {
+    format!("{}/{note}", replies(project, number, thread))
+}
+
+pub fn approvals(project: &str, number: u64) -> String {
+    format!("{}/approvals", one(project, number))
+}
+
+pub fn approve(project: &str, number: u64) -> String {
+    format!("{}/approve", one(project, number))
+}
+
+pub fn unapprove(project: &str, number: u64) -> String {
+    format!("{}/unapprove", one(project, number))
 }
 
 pub fn reply(text: &str) -> String {
@@ -281,9 +302,9 @@ fn thread(w: WireThread) -> Option<Thread> {
     };
     let (old, new) = (p.old_path.clone().or(p.new_path.clone())?, p.new_path.or(p.old_path)?);
     let spot = Spot { version: Version { head: commit(p.head_sha)?, base: commit(p.base_sha)?, start: commit(p.start_sha)? }, old_path: old, new_path: new, old_line, new_line };
-    let mut said = notes.iter().filter(|n| n.resolvable).peekable();
-    let is_resolved = said.peek().is_some() && said.all(|n| n.resolved == Some(true));
-    Some(Thread { id: w.id, spot, is_resolved, notes: notes.into_iter().map(note).collect() })
+    let can_resolve = notes.iter().any(|n| n.resolvable);
+    let is_resolved = can_resolve && notes.iter().filter(|n| n.resolvable).all(|n| n.resolved == Some(true));
+    Some(Thread { id: w.id, spot, can_resolve, is_resolved, notes: notes.into_iter().map(note).collect() })
 }
 
 /// How many there are in the page, and those of them that are about a file.
@@ -299,6 +320,25 @@ pub fn read_thread(body: &[u8]) -> Option<Thread> {
 
 pub fn read_note(body: &[u8]) -> Option<Note> {
     serde_json::from_slice(body).ok().map(note)
+}
+
+/// `me`: the name the user signs in with.
+pub fn read_approval(body: &[u8], me: Option<&str>) -> Option<Approval> {
+    #[derive(Deserialize)]
+    struct Wire {
+        user_has_approved: bool,
+        #[serde(default)]
+        user_can_approve: bool,
+        #[serde(default)]
+        approved_by: Vec<By>,
+    }
+    #[derive(Deserialize)]
+    struct By {
+        user: Author,
+    }
+    let w: Wire = serde_json::from_slice(body).ok()?;
+    let others = w.approved_by.into_iter().map(|b| b.user).filter(|u| Some(&*u.username) != me).map(|u| u.name).collect();
+    Some(Approval { is_mine: w.user_has_approved, can_approve: w.user_can_approve, others })
 }
 
 /// The newest first. `None`: this isn't GitLab's answer.

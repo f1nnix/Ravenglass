@@ -301,10 +301,32 @@ pub struct Branch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebOp {
     pub address: String,
+    pub method: Method,
     /// After `/api/v4/`.
     pub path: String,
-    /// JSON to send there; without it the question only reads.
+    /// JSON to send there.
     pub body: Option<String>,
+}
+
+/// All but `Get` change something there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Method {
+    #[default]
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl Method {
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

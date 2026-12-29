@@ -44,6 +44,7 @@ final class CodeView: NSView, PageEvents, Styled {
     var makeMenu: (LineItem?) -> NSMenu? = { _ in nil }
     var onComment: (LineItem) -> Void = { _ in }
     var onReply: (String) -> Void = { _ in }
+    var onEdit: (String, UInt64) -> Void = { _, _ in }
     /// Where a comment is written, under its line.
     let box = CommentBox()
     /// Threads that were on the screen, and how each is drawn.
@@ -150,7 +151,7 @@ final class CodeView: NSView, PageEvents, Styled {
     /// the core wants another place on the screen.
     func show(_ next: Doc?, path: String, state new: State, reveal: RevealTarget?) {
         let was = state
-        if let c = new.comment { box.show(c) }
+        if let c = new.comment { box.show(c, thread: new.threads.first { $0.id == c.reply }) }
         defer { settleBox(was) }
         guard let next else {
             if doc != nil { swap(nil, path, new, .top) }
@@ -903,6 +904,8 @@ final class CodeView: NSView, PageEvents, Styled {
         let v = ThreadBox()
         v.onToggle = { [weak self] in self?.hold(id) { $0.send(.toggleThread(thread: id)) } }
         v.onReply = { [weak self] in self?.hold(id) { $0.onReply(id) } }
+        v.onResolve = { [weak self] resolved in self?.hold(id) { $0.send(.resolve(thread: id, resolved: resolved)) } }
+        v.onEdit = { [weak self] note in self?.hold(id) { $0.onEdit(id, note) } }
         v.onKey = { [weak self] in self?.keyDown(with: $0) }
         threads[id] = v
         scroll.page.addSubview(v, positioned: .below, relativeTo: box)

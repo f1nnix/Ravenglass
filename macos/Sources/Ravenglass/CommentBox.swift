@@ -8,16 +8,26 @@ import RavenglassRust
 
 final class CommentBox: NSView, Styled {
     var onType: (String) -> Void = { _ in }
-    var onSend: () -> Void = {}
+    /// `true`: and then its thread is resolved, or open again.
+    var onSend: (Bool) -> Void = { _ in }
+    var onDelete: () -> Void = {}
     var onClose: () -> Void = {}
     var onRemedy: (CommentTrouble) -> Void = { _ in }
     /// It needs another height.
     var onGrow: () -> Void = {}
 
+    /// What the button at the left does. There is only one: what helps with
+    /// a trouble goes before the rest.
+    private enum Other: Equatable {
+        case remedy(CommentTrouble)
+        case resolve, reopen, delete, reallyDelete
+    }
+
     private(set) var item: CommentItem?
+    private var other: Other?
     private let text = CommentText(), scroll = CommentScroll()
     private let hint = Label("", .row, { $0.faint }), note = Label("", .small, rows: 4)
-    private let send = FilledButton(tr("Send")), close = WordButton(tr("Close")), remedy = WordButton("")
+    private let send = FilledButton(tr("Send")), close = WordButton(tr("Close")), aside = WordButton("")
 
     private let x = Island.Page.blockX, y = Island.Page.blockY
     private var line: CGFloat { text.layoutManager?.defaultLineHeight(for: Island.Text.row.font) ?? 16 }
@@ -31,15 +41,15 @@ final class CommentBox: NSView, Styled {
         layer?.cornerRadius = Island.Radius.block
         layer?.borderWidth = Island.Stroke.line
         scroll.documentView = text
-        for v in [scroll, hint, note, remedy, close, send] as [NSView] { addSubview(v) }
+        for v in [scroll, hint, note, aside, close, send] as [NSView] { addSubview(v) }
         close.toolTip = "\(tr("Close"))  esc"
         send.toolTip = "\(tr("Send"))  ⌘↩"
         text.delegate = self
-        text.onSend = { [weak self] in self?.press() }
+        text.onSend = { [weak self] in self?.press(turning: $0 && [.resolve, .reopen].contains(self?.other)) }
         text.onClose = { [weak self] in self?.onClose() }
         send.onPress = { [weak self] in self?.press() }
         close.onPress = { [weak self] in self?.onClose() }
-        remedy.onPress = { [weak self] in if let t = self?.item?.trouble { self?.onRemedy(t) } }
+        aside.onPress = { [weak self] in self?.pressAside() }
         restyle()
     }
 
@@ -60,7 +70,8 @@ final class CommentBox: NSView, Styled {
     var hinted: String { hint.isHidden ? "" : hint.stringValue }
     var says: String { note.stringValue }
 
-    func show(_ c: CommentItem) {
+    /// `thread`: the one it answers in.
+    func show(_ c: CommentItem, thread: ThreadItem?) {
         let was = item
         item = c
         if was?.id != c.id {
@@ -68,16 +79,44 @@ final class CommentBox: NSView, Styled {
             text.undoManager?.removeAllActions()
             text.setSelectedRange(NSRange(location: (c.text as NSString).length, length: 0))
         }
-        hint.stringValue = c.reply != nil ? c.user.isEmpty ? tr("Reply") : tr("Reply as %@", c.user) : c.user.isEmpty ? tr("Comment") : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
+        hint.stringValue = c.edits != nil ? tr("Change the comment") : c.reply != nil ? c.user.isEmpty ? tr("Reply") : tr("Reply as %@", c.user) : c.user.isEmpty ? tr("Comment") : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
         text.setAccessibilityLabel(hint.stringValue)
         text.isEditable = !c.isSending
-        note.stringValue = c.isSending ? tr("Sending…") : c.trouble.map(RangeWords.trouble) ?? ""
-        let word = c.isSending ? nil : c.trouble.flatMap(Self.remedy)
-        remedy.isHidden = word == nil
-        word.map { remedy.title = $0 }
+        note.stringValue = c.isSending ? tr(other == .reallyDelete ? "Deleting…" : "Sending…") : c.trouble.map(RangeWords.trouble) ?? ""
+        send.title = tr(c.edits != nil ? "Save" : "Send")
+        send.toolTip = "\(send.title)  ⌘↩"
+        if !c.isSending || other != .reallyDelete { offer(c, thread, isSame: was?.id == c.id) }
+        aside.isHidden = other == nil || c.isSending
         if c.trouble != nil, c.trouble != was?.trouble { NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: note.stringValue]) }
         look()
         needsLayout = true
+    }
+
+    private func offer(_ c: CommentItem, _ thread: ThreadItem?, isSame: Bool) {
+        if let t = c.trouble, let word = Self.remedy(t) {
+            (other, aside.title) = (.remedy(t), word)
+        } else if c.edits != nil {
+            if !isSame || other != .reallyDelete || c.trouble != nil { (other, aside.title) = (.delete, tr("Delete")) }
+        } else if let thread, thread.canResolve {
+            (other, aside.title) = thread.isResolved ? (.reopen, tr("Send and Reopen")) : (.resolve, tr("Send and Resolve"))
+        } else {
+            other = nil
+        }
+        aside.toolTip = [.resolve, .reopen].contains(other) ? "\(aside.title)  ⇧⌘↩" : nil
+    }
+
+    private func pressAside() {
+        switch other {
+        case let .remedy(t): onRemedy(t)
+        case .resolve, .reopen: press(turning: true)
+        // It can't be brought back: the word has to be read once more.
+        case .delete:
+            (other, aside.title) = (.reallyDelete, tr("Delete for Good"))
+            onGrow()
+            needsLayout = true
+        case .reallyDelete: onDelete()
+        case nil: break
+        }
     }
 
     /// What can be done about it, as a button.
@@ -86,7 +125,7 @@ final class CommentBox: NSView, Styled {
         case .noAccount, .denied, .readOnly: tr("Enter a New Token…")
         case .noVersion: tr("Get the Latest Version")
         case .unsure: tr("Open in the Browser")
-        case .unreachable, .noRequest, .noThread, .notThere, .refused: nil
+        case .unreachable, .noRequest, .noThread, .notThere, .newer, .notAllowed, .refused: nil
         }
     }
 
@@ -95,17 +134,18 @@ final class CommentBox: NSView, Styled {
     private func look() {
         hint.isHidden = !text.string.isEmpty
         send.isEnabled = !isBlank && item?.isSending == false
+        aside.isEnabled = send.isEnabled || ![.resolve, .reopen].contains(other)
     }
 
-    private func press() {
-        if send.isEnabled { onSend() }
+    private func press(turning: Bool = false) {
+        if send.isEnabled { onSend(turning) }
     }
 
     // ----- its size -----------------------------------------------------------------
 
     /// What can be done has a line of its own when the buttons leave it no
     /// room: a name is never cut.
-    private func isApart(_ inside: CGFloat) -> Bool { !remedy.isHidden && remedy.fit.width + close.fit.width + send.fit.width + 12 > inside + Island.Button.pad }
+    private func isApart(_ inside: CGFloat) -> Bool { !aside.isHidden && aside.fit.width + close.fit.width + send.fit.width + 12 > inside + Island.Button.pad }
 
     /// The height it needs in this width.
     func fit(_ width: CGFloat) -> CGFloat {
@@ -130,7 +170,7 @@ final class CommentBox: NSView, Styled {
         close.frame = NSRect(x: right - close.fit.width, y: middle, width: close.fit.width, height: Island.Button.height)
         // Its words stand in line with the text over them.
         let apart = isApart(inside) ? Island.Button.height : 0
-        remedy.frame = NSRect(x: x - Island.Button.pad - 2, y: apart > 0 ? bottom - apart - y / 2 : middle, width: remedy.fit.width, height: Island.Button.height)
+        aside.frame = NSRect(x: x - Island.Button.pad - 2, y: apart > 0 ? bottom - apart - y / 2 : middle, width: aside.fit.width, height: Island.Button.height)
         bottom -= apart + y
         if said > 0 {
             note.frame = NSRect(x: x - 2, y: bottom - said, width: inside + 4, height: said)
@@ -159,9 +199,9 @@ extension CommentBox: NSTextViewDelegate {
     }
 }
 
-/// Plain text; ⌘↩ sends, Esc closes.
+/// Plain text; ⌘↩ sends, with ⇧ also resolves the thread, Esc closes.
 private final class CommentText: NSTextView {
-    var onSend: () -> Void = {}
+    var onSend: (Bool) -> Void = { _ in }
     var onClose: () -> Void = {}
 
     init() {
@@ -183,7 +223,7 @@ private final class CommentText: NSTextView {
     private func isSending(_ e: NSEvent) -> Bool { [36, 76].contains(e.keyCode) && e.modifierFlags.contains(.command) }
 
     override func keyDown(with e: NSEvent) {
-        if isSending(e) { onSend() } else if e.keyCode == 53, !hasMarkedText() { onClose() } else { super.keyDown(with: e) }
+        if isSending(e) { onSend(e.modifierFlags.contains(.shift)) } else if e.keyCode == 53, !hasMarkedText() { onClose() } else { super.keyDown(with: e) }
     }
 
     /// The menu has some of these keys for walking through the changes; while

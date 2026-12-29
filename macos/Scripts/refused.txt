@@ -69,7 +69,7 @@ wait
 expect comment Two of them|and one more
 expect comment-says
 press Send
-until comment-says Your token for $HOST can only read. To comment, it needs the scope api
+until comment-says Your token for $HOST can only read. To write there, it needs the scope api
 buttons
 light dark
 shot comment-dark

@@ -32,8 +32,9 @@ struct Shell {
     placing: Vec<Request<GitOp>>,
     /// Lines that are looked for in a merge request.
     spotting: Vec<Request<GitOp>>,
-    /// Questions about its threads.
+    /// Questions about its threads, and about who approved it.
     pages: Vec<Request<WebOp>>,
+    approvals: Vec<Request<WebOp>>,
 }
 
 fn files(list: &[(&'static str, &str)]) -> Files {
@@ -46,7 +47,7 @@ fn id(text: &str) -> String {
 
 impl Shell {
     fn new(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
-        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![] }
+        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![], approvals: vec![] }
     }
 
     fn opened(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
@@ -75,6 +76,7 @@ impl Shell {
                 Effect::Git(r) if matches!(r.operation, GitOp::Spot { .. }) => self.spotting.push(r),
                 Effect::Git(r) => self.git(r),
                 Effect::Web(r) if r.operation.path.contains("discussions?") => self.pages.push(r),
+                Effect::Web(r) if r.operation.path.ends_with("approvals") => self.approvals.push(r),
                 Effect::Web(r) => self.asked.push(r),
                 Effect::Watch(r) => self.watch = Some(r),
                 Effect::Time(r) => self.sleeping.push(r),
@@ -794,12 +796,12 @@ fn a_comment_goes_to_its_line_of_the_request() {
     assert_eq!((c.old, c.line, &*c.user, &*c.text, c.is_sending), (false, 1, "ann", "", false));
     // Nothing to send: nothing is sent.
     s.send(Event::TypeComment(" \n".into()));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     assert!(!s.comment().unwrap().is_sending);
     // Sent before it is known where it goes: it goes as soon as that is.
     s.send(Event::TypeComment("Why \"two\"?".into()));
-    s.send(Event::SendComment);
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
+    s.send(Event::SendComment { turning: false });
     s.answer("merge_requests/1/versions", 200, &versions());
     assert!(s.comment().unwrap().is_sending && s.posted().is_empty());
     s.spotted(Ok((None, Some(2))));
@@ -808,7 +810,7 @@ fn a_comment_goes_to_its_line_of_the_request() {
     assert_eq!(sent[0]["position"], serde_json::json!({ "position_type": "text", "base_sha": COMMIT, "start_sha": COMMIT, "head_sha": COMMIT, "old_path": "a.rs", "new_path": "a.rs", "new_line": 2 }));
     // On its way it isn't changed, and not sent once more.
     s.send(Event::TypeComment("else".into()));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     assert_eq!((s.posted().len(), &*s.comment().unwrap().text), (1, "Why \"two\"?"));
     s.answer("merge_requests/1/discussions", 201, "{}");
     assert_eq!((s.comment(), s.drafts(), s.view().toast.map(|t| t.1)), (None, vec![], Some(Toast::Commented)));
@@ -855,7 +857,7 @@ fn a_comment_on_a_line_that_was_taken_away_shows_it() {
     s.answer("versions", 200, &versions());
     s.spotted(Ok((Some(2), None)));
     s.send(Event::TypeComment("It was needed".into()));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     assert_eq!((&s.posted()[0]["position"]["old_line"], s.posted()[0]["position"].get("new_line")), (&serde_json::json!(2), None));
 }
 
@@ -870,28 +872,28 @@ fn a_comment_that_did_not_arrive_says_why() {
     s.spotted(Err(SpotError::NotThere));
     assert_eq!(trouble(&s), Some(CommentTrouble::NotThere));
     // Asked for again, it is looked for again.
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("versions", 502, "");
     assert_eq!((trouble(&s), s.comment().unwrap().is_sending), (Some(CommentTrouble::Unreachable { address: address(), why: "HTTP 502".into() }), false));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("versions", 200, &versions());
     s.spotted(Ok((Some(1), Some(1))));
     // The token is only for reading; the text stays.
     s.answer("discussions", 403, r#"{"error":"insufficient_scope","error_description":"more is needed"}"#);
     assert_eq!((trouble(&s), &*s.comment().unwrap().text), (Some(CommentTrouble::ReadOnly { address: address() }), "no"));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("discussions", 400, r#"{"message":"400 Bad request - Note {:line_code=>[\"can't be blank\"]}"}"#);
     assert!(matches!(trouble(&s), Some(CommentTrouble::Refused(why)) if why.contains("line_code")));
     // A yes that isn't GitLab's own.
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("discussions", 200, "<html>");
     assert_eq!(trouble(&s), Some(CommentTrouble::Refused("HTTP 200".into())));
     // There is no network: it hasn't gone anywhere.
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("discussions", 0, "no way");
     assert!(matches!(trouble(&s), Some(CommentTrouble::Unreachable { .. })));
     // No answer: it may be there, and that is still so after a restart.
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.send(Event::Select("b.rs".into()));
     s.answer("discussions", 504, "");
     assert_eq!(s.view().toast.map(|t| t.1), Some(Toast::NotSent));
@@ -977,7 +979,7 @@ fn what_was_sent_stays_at_its_line() {
     s.spotted(Ok((None, Some(2))));
     s.send(Event::TypeComment("Why?".into()));
     assert_eq!(s.counted(), [("a.rs".to_string(), 0, true)]);
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     // The answer has the thread: it is there before anything else is asked.
     let mine = thread("t1", "a.rs", (None, Some(2)), false, &[(5, "ann", "Why?")]);
     s.answer("discussions", 201, &mine);
@@ -997,15 +999,15 @@ fn what_was_sent_stays_at_its_line() {
     assert_eq!((s.comment().unwrap().text, s.view().open.unwrap().threads[0].has_draft), (String::new(), true));
     s.send(Event::Reply("t1".into()));
     s.asked.clear();
-    s.send(Event::SendComment);
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
+    s.send(Event::SendComment { turning: false });
     assert_eq!((s.asked.len(), &*s.asked[0].operation.path, s.posted()), (1, "projects/shop%2Fweb/merge_requests/1/discussions/t1/notes", vec![serde_json::json!({ "body": "I see" })]));
     s.answer("notes", 201, r#"{"id":7,"body":"I see","author":{"name":"ANN","username":"ann"},"created_at":"2026-12-01T11:00:00Z"}"#);
     assert_eq!((s.said()[0].2.len(), s.comment(), s.drafts()), (3, None, vec![]));
     // The thread was deleted meanwhile.
     s.send(Event::Reply("t1".into()));
     s.send(Event::TypeComment("too late".into()));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("notes", 404, r#"{"message":"404 Discussion Not Found"}"#);
     assert_eq!(s.comment().unwrap().trouble, Some(CommentTrouble::NoThread));
     s.threads(200, &[]);
@@ -1074,7 +1076,7 @@ fn a_comment_without_an_answer_is_found_among_the_threads() {
     s.answer("versions", 200, &versions());
     s.spotted(Ok((None, Some(2))));
     s.send(Event::TypeComment("Why?".into()));
-    s.send(Event::SendComment);
+    s.send(Event::SendComment { turning: false });
     s.answer("discussions", 504, "");
     assert!(matches!(s.comment().unwrap().trouble, Some(CommentTrouble::Unsure { .. })));
     // It isn't there, nor is what somebody else said.
@@ -1142,4 +1144,164 @@ fn only_what_is_about_a_file_is_a_thread() {
         assert_eq!(read(&other), Some((1, vec![])));
     }
     assert_eq!((read("<html>"), read("[]")), (None, Some((0, vec![]))));
+}
+
+impl Shell {
+    /// GitLab says who approved the request.
+    fn approved(&mut self, status: u16, mine: bool, can: bool, by: &[&str]) {
+        let mut r = self.approvals.pop().expect("nobody asked who approved it");
+        let more = self.core.resolve(&mut r, WebAnswer { status, body: approval(mine, can, by).into(), ..WebAnswer::default() }).unwrap();
+        self.run(more);
+    }
+
+    /// The last thing that was sent: how, where, what.
+    fn sent(&self) -> (&'static str, &str, serde_json::Value) {
+        let op = &self.asked.last().expect("nothing was sent").operation;
+        (op.method.name(), op.path.strip_prefix("projects/shop%2Fweb/merge_requests/1/").unwrap(), op.body.as_ref().map(|b| serde_json::from_str(b).unwrap()).unwrap_or_default())
+    }
+}
+
+fn approval(mine: bool, can: bool, by: &[&str]) -> String {
+    let by: Vec<_> = by.iter().map(|u| serde_json::json!({ "user": { "username": u, "name": u.to_uppercase() } })).collect();
+    serde_json::json!({ "user_has_approved": mine, "user_can_approve": can, "approved": false, "approved_by": by }).to_string()
+}
+
+#[test]
+fn a_thread_is_resolved_and_opened_again() {
+    let mut s = in_request(&[("a.rs", "1\n2\n")], &[("a.rs", "1\ntwo\n")]);
+    let t = |resolved| thread("t1", "a.rs", (None, Some(2)), resolved, &[(5, "bea", "Why?")]);
+    s.threads(200, &[t(false)]);
+    let state = |s: &Shell| s.view().open.unwrap().threads.iter().map(|t| (t.is_resolved, t.is_unfolded, t.is_turning)).collect::<Vec<_>>();
+    let resolve = |resolved| Event::Resolve { thread: "t1".into(), resolved };
+    // Pressed twice it is sent once.
+    s.send(resolve(true));
+    s.send(resolve(true));
+    assert_eq!((s.asked.len(), s.sent()), (1, ("PUT", "discussions/t1", serde_json::json!({ "resolved": true }))));
+    assert_eq!(state(&s), [(false, true, true)]);
+    s.answer("discussions/t1", 200, &t(true));
+    // Folded, and not waiting any more; how it is at GitLab is asked at once.
+    assert_eq!((state(&s), s.counted(), s.pages.len()), (vec![(true, false, false)], vec![], 1));
+    s.threads(200, &[t(true)]);
+    // Unfolded to be read, then opened again: it stays unfolded.
+    s.send(Event::ToggleThread("t1".into()));
+    s.send(resolve(false));
+    s.answer("discussions/t1", 200, &t(false));
+    assert_eq!(state(&s), [(false, true, false)]);
+    s.threads(200, &[t(false)]);
+    // GitLab doesn't let the user, and doesn't answer: it is as it was.
+    for (status, body, trouble) in [
+        (403, r#"{"message":"403 Forbidden"}"#, CommentTrouble::NotAllowed),
+        (403, r#"{"error":"insufficient_scope"}"#, CommentTrouble::ReadOnly { address: "https://g.test".into() }),
+        (404, r#"{"message":"404 Not found"}"#, CommentTrouble::NoThread),
+        (504, "", CommentTrouble::Unreachable { address: "https://g.test".into(), why: "HTTP 504".into() }),
+        (200, "<html>", CommentTrouble::Refused("HTTP 200".into())),
+    ] {
+        s.send(resolve(true));
+        s.answer("discussions/t1", status, body);
+        assert_eq!((state(&s), s.view().toast.map(|t| t.1), s.view().undone), (vec![(false, true, false)], Some(Toast::NotDone), Some(trouble)));
+        s.threads(200, &[t(false)]);
+    }
+    // Somebody else resolved it, though the reader had folded it.
+    s.send(Event::ToggleThread("t1".into()));
+    s.wake();
+    s.threads(200, &[t(true)]);
+    assert_eq!(state(&s), [(true, false, false)]);
+}
+
+#[test]
+fn an_answer_may_resolve_its_thread() {
+    let mut s = in_request(&[("a.rs", "1\n2\n")], &[("a.rs", "1\ntwo\n")]);
+    let t = |resolved| thread("t1", "a.rs", (None, Some(2)), resolved, &[(5, "bea", "Why?")]);
+    s.threads(200, &[t(false)]);
+    s.send(Event::Reply("t1".into()));
+    s.send(Event::TypeComment("Done".into()));
+    s.send(Event::SendComment { turning: true });
+    // The thread waits till the answer is there.
+    assert_eq!((s.asked.len(), s.sent().0, s.sent().1), (1, "POST", "discussions/t1/notes"));
+    s.answer("notes", 201, r#"{"id":7,"body":"Done","author":{"name":"ANN","username":"ann"},"created_at":"2026-12-01T11:00:00Z"}"#);
+    assert_eq!(s.sent(), ("PUT", "discussions/t1", serde_json::json!({ "resolved": true })));
+    s.answer("discussions/t1", 200, &t(true));
+    assert_eq!((s.said()[0].2.len(), s.view().open.unwrap().threads[0].is_resolved), (2, true));
+    // One that didn't arrive resolves nothing.
+    s.send(Event::Reply("t1".into()));
+    s.send(Event::TypeComment("Or not".into()));
+    s.send(Event::SendComment { turning: true });
+    s.answer("notes", 500, "");
+    assert!(s.asked.is_empty() && s.view().open.unwrap().threads[0].is_resolved);
+}
+
+#[test]
+fn a_comment_of_ones_own_is_changed_or_deleted() {
+    let mut s = in_request(&[("a.rs", "1\n2\n")], &[("a.rs", "1\ntwo\n")]);
+    let t = |text| thread("t1", "a.rs", (None, Some(2)), false, &[(5, "bea", "Why?"), (6, "ann", text)]);
+    s.threads(200, &[t("Becuase")]);
+    let edit = || Event::Edit { thread: "t1".into(), note: 6 };
+    s.send(edit());
+    let c = s.comment().unwrap();
+    assert_eq!((&*c.text, c.edits, c.line), ("Becuase", Some(6), 1));
+    // Nothing is written yet: closed, it is gone.
+    assert_eq!((s.drafts(), s.counted()), (vec![], vec![("a.rs".to_string(), 1, false)]));
+    s.send(Event::CloseComment);
+    s.send(edit());
+    s.send(Event::TypeComment("Because".into()));
+    assert_eq!((s.counted(), s.view().open.unwrap().threads[0].has_draft), (vec![("a.rs".to_string(), 1, true)], false));
+    // An answer in the same thread is another text.
+    s.send(Event::Reply("t1".into()));
+    assert_eq!(s.comment().unwrap().text, "");
+    s.send(edit());
+    assert_eq!(s.comment().unwrap().text, "Because");
+    s.send(Event::SendComment { turning: false });
+    assert_eq!(s.sent(), ("PUT", "discussions/t1/notes/6", serde_json::json!({ "body": "Because" })));
+    // Without an answer it is kept, till it is found there.
+    s.answer("notes", 504, "");
+    assert!(matches!(s.comment().unwrap().trouble, Some(CommentTrouble::Unsure { .. })));
+    s.threads(200, &[t("Becuase")]);
+    assert!(s.comment().is_some());
+    s.wake();
+    s.threads(200, &[t("Because")]);
+    assert_eq!((s.comment(), s.said()[0].2.clone()), (None, vec!["Why?".to_string(), "Because".into()]));
+    // Deleted: the box goes with it. Somebody else may have done it before.
+    s.send(edit());
+    s.send(Event::DeleteComment);
+    s.send(Event::DeleteComment);
+    assert_eq!((s.asked.len(), s.sent().0, s.sent().1, s.comment().unwrap().is_sending), (1, "DELETE", "discussions/t1/notes/6", true));
+    s.answer("notes", 404, "");
+    assert_eq!((s.comment(), s.said()[0].2.clone()), (None, vec!["Why?".to_string()]));
+    // The last one takes the thread along.
+    s.threads(200, &[thread("t2", "a.rs", (None, Some(1)), false, &[(9, "ann", "Oh")])]);
+    s.send(Event::Edit { thread: "t2".into(), note: 9 });
+    s.send(Event::DeleteComment);
+    s.answer("notes", 204, "");
+    assert_eq!((s.said(), s.counted()), (vec![], vec![]));
+}
+
+#[test]
+fn what_was_read_is_approved() {
+    let mut s = in_request(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    let who = |s: &Shell| s.view().approval.map(|a| (a.is_mine, a.can_approve, a.others));
+    // Not before it is known that the user may.
+    s.send(Event::Approve(true));
+    assert_eq!((who(&s), s.asked.len()), (None, 0));
+    s.threads(200, &[]);
+    s.approved(200, false, true, &["bea"]);
+    assert_eq!(who(&s), Some((false, true, vec!["BEA".to_string()])));
+    s.send(Event::Approve(true));
+    s.send(Event::Approve(true));
+    // The commit that is here, not whatever is there by now.
+    assert_eq!((s.asked.len(), s.sent(), s.view().is_approving), (1, ("POST", "approve", serde_json::json!({ "sha": "h1" })), true));
+    s.answer("approve", 201, &approval(true, false, &["bea", "ann"]));
+    assert_eq!((who(&s), s.view().toast.map(|t| t.1), s.view().is_approving), (Some((true, false, vec!["BEA".to_string()])), Some(Toast::Approved), false));
+    s.send(Event::Approve(false));
+    s.answer("unapprove", 201, &approval(false, true, &["bea"]));
+    assert_eq!((who(&s).unwrap().0, s.view().toast.map(|t| t.1)), (false, Some(Toast::NotApproved)));
+    // Somebody pushed meanwhile; or the user has to give their password.
+    for (status, trouble) in [(409, CommentTrouble::Newer), (401, CommentTrouble::NotAllowed)] {
+        s.send(Event::Approve(true));
+        s.answer("approve", status, r#"{"message":"no"}"#);
+        assert_eq!((who(&s).unwrap().0, s.view().undone), (false, Some(trouble)));
+    }
+    // A GitLab that doesn't have it.
+    s.threads(200, &[]);
+    s.approved(404, false, false, &[]);
+    assert_eq!(who(&s), None);
 }

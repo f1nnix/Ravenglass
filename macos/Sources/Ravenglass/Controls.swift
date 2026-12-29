@@ -141,6 +141,11 @@ final class IconButton: Pressable {
 final class FilledButton: Pressable {
     private let label: Label
 
+    var title: String {
+        get { label.stringValue }
+        set { label.stringValue = newValue; setAccessibilityLabel(newValue); needsLayout = true }
+    }
+
     init(_ title: String) {
         label = Label(title, .button, { $0.host }, align: .center)
         super.init(radius: Island.Radius.floating)

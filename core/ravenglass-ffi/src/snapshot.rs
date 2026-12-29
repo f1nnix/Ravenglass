@@ -109,7 +109,10 @@ pub struct ThreadItem {
     pub has_moved: bool,
     /// It is about the whole file.
     pub is_of_file: bool,
+    pub can_resolve: bool,
     pub is_resolved: bool,
+    /// It is on its way to be the other of the two.
+    pub is_turning: bool,
     pub is_unfolded: bool,
     /// An answer was begun, and isn't sent.
     pub has_draft: bool,
@@ -121,6 +124,8 @@ pub struct ThreadItem {
 pub struct NoteItem {
     pub id: u64,
     pub author: String,
+    /// The user wrote it.
+    pub is_mine: bool,
     pub time: i64,
     /// As it was typed: Markdown.
     pub text: String,
@@ -142,6 +147,8 @@ pub struct CommentItem {
     pub text: String,
     /// The thread it answers in.
     pub reply: Option<String>,
+    /// The comment there it is to take the place of.
+    pub edits: Option<u64>,
     /// In whose name.
     pub user: String,
     pub is_sending: bool,
@@ -162,6 +169,9 @@ pub enum CommentTrouble {
     NoRequest,
     NoThread,
     NoVersion,
+    /// There is more in the request than in this folder.
+    Newer,
+    NotAllowed,
     NotThere,
     /// What GitLab or git said.
     Refused { message: String },
@@ -251,6 +261,21 @@ pub enum ToastKind {
     NotSent,
     /// The threads can't be got.
     NoThreads { trouble: CommentTrouble },
+    Approved,
+    NotApproved,
+    /// GitLab didn't do what was asked of it.
+    NotDone { trouble: CommentTrouble },
+}
+
+/// Who agreed to the merge request.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalItem {
+    pub is_mine: bool,
+    pub can_approve: bool,
+    /// It is on its way there, or back.
+    pub is_busy: bool,
+    /// The names of the others.
+    pub others: Vec<String>,
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -285,6 +310,8 @@ pub struct Snapshot {
     pub palette: Option<PaletteState>,
     /// The merge request the folder was made for.
     pub request: Option<RequestItem>,
+    /// `None`: it isn't known, or this GitLab doesn't have it.
+    pub approval: Option<ApprovalItem>,
     /// The one that is being brought here.
     pub getting: Option<RequestItem>,
     /// Its whole project is on the way.
@@ -353,6 +380,8 @@ impl From<&app::CommentTrouble> for CommentTrouble {
             T::NoRequest => CommentTrouble::NoRequest,
             T::NoThread => CommentTrouble::NoThread,
             T::NoVersion => CommentTrouble::NoVersion,
+            T::Newer => CommentTrouble::Newer,
+            T::NotAllowed => CommentTrouble::NotAllowed,
             T::NotThere => CommentTrouble::NotThere,
             T::Refused(message) => CommentTrouble::Refused { message },
         }
@@ -361,19 +390,21 @@ impl From<&app::CommentTrouble> for CommentTrouble {
 
 impl From<&app::CommentView> for CommentItem {
     fn from(c: &app::CommentView) -> CommentItem {
-        CommentItem { id: c.id, at: LineItem { old: c.old, line: c.line }, text: c.text.clone(), reply: c.reply.clone(), user: c.user.clone(), is_sending: c.is_sending, trouble: c.trouble.as_ref().map(Into::into) }
+        CommentItem { id: c.id, at: LineItem { old: c.old, line: c.line }, text: c.text.clone(), reply: c.reply.clone(), edits: c.edits, user: c.user.clone(), is_sending: c.is_sending, trouble: c.trouble.as_ref().map(Into::into) }
     }
 }
 
-impl From<&app::ThreadView> for ThreadItem {
-    fn from(t: &app::ThreadView) -> ThreadItem {
-        let note = |n: &app::Note| NoteItem { id: n.id, author: n.author.clone(), time: n.time, text: n.text.clone() };
+impl ThreadItem {
+    fn new(t: &app::ThreadView, me: Option<&str>) -> ThreadItem {
+        let note = |n: &app::Note| NoteItem { id: n.id, author: n.author.clone(), is_mine: Some(&*n.user) == me, time: n.time, text: n.text.clone() };
         ThreadItem {
             id: t.id.clone(),
             at: LineItem { old: t.old, line: t.line },
             has_moved: t.moved,
             is_of_file: t.of_file,
+            can_resolve: t.can_resolve,
             is_resolved: t.is_resolved,
+            is_turning: t.is_turning,
             is_unfolded: t.is_unfolded,
             has_draft: t.has_draft,
             notes: t.notes.iter().map(note).collect(),
@@ -498,7 +529,7 @@ impl Snapshot {
                 takes_comments: o.takes_comments,
                 drafts: o.drafts.iter().map(|d| LineItem { old: d.0, line: d.1 }).collect(),
                 comment: o.comment.as_ref().map(Into::into),
-                threads: o.threads.iter().map(Into::into).collect(),
+                threads: o.threads.iter().map(|t| ThreadItem::new(t, v.user.as_deref())).collect(),
             }),
             reveal_serial: v.reveal.serial,
             reveal: match v.reveal.target {
@@ -509,6 +540,7 @@ impl Snapshot {
             fold: v.fold,
             palette: v.palette.as_ref().map(|p| PaletteState { kind: match p.kind { app::PaletteKind::Files => PaletteKind::Files, app::PaletteKind::Points => PaletteKind::Points, app::PaletteKind::Requests => PaletteKind::Requests }, from: p.from.as_ref().map(Into::into), query: p.query.clone(), version: palette_version }),
             request: v.request.as_ref().map(Into::into),
+            approval: v.approval.as_ref().map(|a| ApprovalItem { is_mine: a.is_mine, can_approve: a.can_approve, is_busy: v.is_approving, others: a.others.clone() }),
             getting: v.getting.as_deref().map(Into::into),
             copying: v.copying,
             hub_trouble: v.trouble.as_ref().map(Into::into),
@@ -526,6 +558,9 @@ impl Snapshot {
                 app::Toast::Refused => ToastKind::Refused { trouble: v.refused.as_ref().map_or(Trouble::NoFork, trouble) },
                 app::Toast::Commented => ToastKind::Commented,
                 app::Toast::NotSent => ToastKind::NotSent,
+                app::Toast::Approved => ToastKind::Approved,
+                app::Toast::NotApproved => ToastKind::NotApproved,
+                app::Toast::NotDone => ToastKind::NotDone { trouble: v.undone.as_ref().map_or(CommentTrouble::NoRequest, Into::into) },
                 app::Toast::NoThreads => ToastKind::NoThreads { trouble: v.missing.as_ref().map_or(CommentTrouble::NoRequest, Into::into) },
             }),
         }

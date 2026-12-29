@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fuzzy;
 use crate::ops::{Point, Range, Spot, Version, WebAnswer};
+use crate::threads::{Note, Thread};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -98,6 +99,23 @@ pub fn versions(project: &str, number: u64) -> String {
 /// Where a comment goes.
 pub fn discussions(project: &str, number: u64) -> String {
     format!("{}/discussions", one(project, number))
+}
+
+/// The most there are in a page of an answer.
+pub const PAGE: usize = 100;
+
+/// What is written there.
+pub fn threads(project: &str, number: u64, page: u32) -> String {
+    format!("{}?per_page={PAGE}&page={page}", discussions(project, number))
+}
+
+/// Where an answer in a thread goes.
+pub fn replies(project: &str, number: u64, thread: &str) -> String {
+    format!("{}/{}/notes", discussions(project, number), escaped(thread))
+}
+
+pub fn reply(text: &str) -> String {
+    serde_json::json!({ "body": text }).to_string()
 }
 
 /// A comment on a line, as GitLab wants it.
@@ -197,6 +215,92 @@ pub fn read_one(body: &[u8], address: &str) -> Option<Request> {
     read(serde_json::from_slice(body).ok()?, address)
 }
 
+/// They go to git, so they have to be commits.
+fn commit(id: Option<String>) -> Option<String> {
+    id.filter(|i| i.len() >= 40 && i.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[derive(Deserialize)]
+struct WireThread {
+    id: String,
+    notes: Vec<WireNote>,
+}
+
+#[derive(Deserialize)]
+struct WireNote {
+    id: u64,
+    #[serde(default)]
+    body: String,
+    author: Option<Author>,
+    #[serde(default)]
+    created_at: String,
+    /// GitLab wrote it itself: who pushed, what was renamed.
+    #[serde(default)]
+    system: bool,
+    #[serde(default)]
+    resolvable: bool,
+    #[serde(default)]
+    resolved: Option<bool>,
+    position: Option<WirePosition>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct WirePosition {
+    base_sha: Option<String>,
+    start_sha: Option<String>,
+    head_sha: Option<String>,
+    old_path: Option<String>,
+    new_path: Option<String>,
+    #[serde(default)]
+    position_type: String,
+    old_line: Option<u32>,
+    new_line: Option<u32>,
+}
+
+fn note(w: WireNote) -> Note {
+    let (author, user) = w.author.map(|a| (a.name, a.username)).unwrap_or_default();
+    Note { id: w.id, author, user, time: time(&w.created_at).unwrap_or(0), text: w.body }
+}
+
+/// `None`: it isn't about a line or a file.
+fn thread(w: WireThread) -> Option<Thread> {
+    let mut notes: Vec<WireNote> = w.notes.into_iter().filter(|n| !n.system).collect();
+    let p = notes.iter_mut().find_map(|n| n.position.take())?;
+    let (old_line, new_line) = match p.position_type.as_str() {
+        "file" => (None, None),
+        "text" if p.old_line.or(p.new_line).is_some() => (p.old_line.filter(|l| *l > 0), p.new_line.filter(|l| *l > 0)),
+        _ => return None,
+    };
+    let (old, new) = (p.old_path.clone().or(p.new_path.clone())?, p.new_path.or(p.old_path)?);
+    let spot = Spot { version: Version { head: commit(p.head_sha)?, base: commit(p.base_sha)?, start: commit(p.start_sha)? }, old_path: old, new_path: new, old_line, new_line };
+    let mut said = notes.iter().filter(|n| n.resolvable).peekable();
+    let is_resolved = said.peek().is_some() && said.all(|n| n.resolved == Some(true));
+    Some(Thread { id: w.id, spot, is_resolved, notes: notes.into_iter().map(note).collect() })
+}
+
+/// How many there are in the page, and those of them that are about a file.
+/// `None`: this isn't GitLab's answer.
+pub fn read_threads(body: &[u8]) -> Option<(usize, Vec<Thread>)> {
+    let all: Vec<WireThread> = serde_json::from_slice(body).ok()?;
+    Some((all.len(), all.into_iter().filter_map(thread).collect()))
+}
+
+pub fn read_thread(body: &[u8]) -> Option<Thread> {
+    thread(serde_json::from_slice(body).ok()?)
+}
+
+pub fn read_note(body: &[u8]) -> Option<Note> {
+    serde_json::from_slice(body).ok().map(note)
+}
+
 /// The newest first. `None`: this isn't GitLab's answer.
 pub fn read_versions(body: &[u8]) -> Option<Vec<Version>> {
     #[derive(Deserialize)]
@@ -208,8 +312,6 @@ pub fn read_versions(body: &[u8]) -> Option<Vec<Version>> {
     }
     let mut all: Vec<Wire> = serde_json::from_slice(body).ok()?;
     all.sort_by_key(|w| std::cmp::Reverse(w.id));
-    // They go to git, so they have to be commits.
-    let commit = |id: Option<String>| id.filter(|i| i.len() >= 40 && i.bytes().all(|b| b.is_ascii_hexdigit()));
     Some(all.into_iter().filter_map(|w| Some(Version { head: commit(w.head_commit_sha)?, base: commit(w.base_commit_sha)?, start: commit(w.start_commit_sha)? })).collect())
 }
 

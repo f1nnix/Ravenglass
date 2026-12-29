@@ -62,6 +62,19 @@ struct Shape {
         return best
     }
 
+    /// The units of row `r` that are seen between these cells, and the rest of
+    /// the words at both ends: a letter may take its shape from the next one.
+    func units(ofRow r: Int, from: Double, to: Double) -> Range<Int> {
+        let all = units(ofRow: r)
+        var (a, b) = (unit(atX: from, inRow: r), unit(atX: to, inRow: r))
+        let (first, last) = (max(all.lowerBound, a - 64), min(all.upperBound, b + 64))
+        while a > first, units[a - 1] != 32 { a -= 1 }
+        while b < last, units[b] != 32 { b += 1 }
+        while a > all.lowerBound, a < units.count, Shape.isLow(units[a]) { a -= 1 }
+        while b < all.upperBound, Shape.isLow(units[b]) { b += 1 }
+        return a..<max(a, b)
+    }
+
     static func isLow(_ u: UInt16) -> Bool { u & 0xFC00 == 0xDC00 }
 
     /// The same widths as the core's `lines::cells`.

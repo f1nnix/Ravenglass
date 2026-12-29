@@ -74,8 +74,15 @@ press Close
 expect comment-at
 click 304 137
 wait
+hold
 press Send
-until toast The comment is sent
+until comment-at
+wait
+# It is a thread now, in the same place.
+expect threads 4 Ann Lee: Why not var? The code of a card that was stolen has to be changed, and then every order that was paid with it would need the new one.
+held line 4
+shot comment-sent
+expect toast
 expect drafts
 expect comment-at
 expect writing false
@@ -94,7 +101,7 @@ run test "$(wc -l < ../../comments | tr -d ' ')" = 2
 # The line of one that is written is followed when the file changes over it.
 do previousFile:
 wait
-click 304 217
+click 304 337
 wait
 type Two of them|and one more
 wait

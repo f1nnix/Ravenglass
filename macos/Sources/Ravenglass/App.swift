@@ -223,7 +223,8 @@ import RavenglassRust
         _ = menu(tr("View"), [
             item(tr("Show Only Changes"), #selector(ReviewWindow.toggleFold), "e", [.command, .shift]), item(tr("Show Unchanged Files"), #selector(ReviewWindow.toggleAll), "a", [.command, .shift]),
             item(tr("Show Read Files"), #selector(ReviewWindow.toggleDone), "r", [.command, .shift, .option]),
-            item(tr("Fold or Unfold the Block"), #selector(ReviewWindow.toggleBlock), left, [.option, .command]), item(tr("Fold or Unfold All Blocks"), #selector(ReviewWindow.toggleBlocks), left, [.option, .command, .shift]), line(),
+            item(tr("Fold or Unfold the Block"), #selector(ReviewWindow.toggleBlock), left, [.option, .command]), item(tr("Fold or Unfold All Blocks"), #selector(ReviewWindow.toggleBlocks), left, [.option, .command, .shift]),
+            item(tr("Don’t Wrap Long Lines"), #selector(ReviewWindow.toggleWrap), "l", [.command, .shift]), line(),
             item(tr("Hide the List"), #selector(ReviewWindow.toggleSidebar), "s", [.command, .control]), line(),
             sub(tr("Theme"), Island.Theme.all.map { item(tr($0.name), #selector(pickTheme), "", [], $0.id, own: true) }),
             sub(tr("Light or Dark"), [item(tr("As in the System"), #selector(pickLight), "", [], "system", own: true), item(tr("Light"), #selector(pickLight), "", [], "light", own: true), item(tr("Dark"), #selector(pickLight), "", [], "dark", own: true)]),

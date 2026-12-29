@@ -129,6 +129,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         code.onKey = { [weak self] in self?.handle($0) ?? false }
         code.makeMenu = { [weak self] in self?.codeMenu($0) }
         code.onComment = { [weak self] in self?.write(at: $0) }
+        code.onReply = { [weak self] in self?.send(.reply(thread: $0)) }
         code.box.onType = { [weak self] in self?.send(.typeComment(text: $0)) }
         code.box.onSend = { [weak self] in self?.send(.sendComment) }
         code.box.onClose = { [weak self] in self?.send(.closeComment) }
@@ -143,6 +144,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         host.next.onPress = { [weak self] in self?.nextChange(nil) }
         host.old.onPress = { [weak self] in self?.toggleOld(nil) }
         host.fold.onPress = { [weak self] in self?.toggleFold(nil) }
+        host.wrap.onPress = { [weak self] in self?.toggleWrap(nil) }
         host.read.onPress = { [weak self] in self?.toggleRead(nil) }
         host.find.onStep = { [weak self] in self?.step(match: $0) }
         host.find.onClose = { [weak self] in self?.closeFind() }
@@ -186,6 +188,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             case let .refused(trouble): toast.say(RangeWords.trouble(trouble, s.path))
             case .commented: toast.say(tr("The comment is sent"))
             case .notSent: toast.say(tr("The comment may not have arrived. Its text is kept at its line"))
+            case let .noThreads(trouble): toast.say(RangeWords.noThreads(trouble))
             }
         }
         if was?.stage != s.stage { arrange() }
@@ -225,8 +228,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let isNew = doc?.id != o.documentId
         if isNew { doc = Doc(d, status: o.status) }
         host.show(doc, s)
-        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), current: o.current.map(Int.init),
-                                   takesComments: o.takesComments, drafts: o.drafts, comment: o.comment)
+        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), wraps: o.wraps, current: o.current.map(Int.init),
+                                   takesComments: o.takesComments, drafts: o.drafts, comment: o.comment, threads: o.threads)
         code.show(doc, path: o.path, state: state, reveal: s.revealSerial == revealed ? nil : s.reveal)
         revealed = s.revealSerial
         if finding {
@@ -289,6 +292,11 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) { placeButtons() }
+
+    /// What is said at GitLab is asked for only while somebody can see it.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if !Script.isOn { send(.watched(seen: occlusionState.contains(.visible))) }
+    }
 
     func restyle() {
         backgroundColor = Look.now.background.ns
@@ -431,6 +439,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             c("Show or Hide the Old Code", "O", ReviewWindow.toggleOld), c("Show or Hide All Old Code", "⇧O", ReviewWindow.toggleOldAll),
             c("Fold or Unfold the Block", "Z", ReviewWindow.toggleBlock), c("Fold or Unfold All Blocks", "⇧Z", ReviewWindow.toggleBlocks),
             c(state?.fold == true ? "Show Whole Files" : "Show Only Changes", "F", ReviewWindow.toggleFold), c(state?.all == true ? "Hide Unchanged Files" : "Show Unchanged Files", "A", ReviewWindow.toggleAll),
+            c(state?.open?.wraps == false ? "Wrap Long Lines" : "Don’t Wrap Long Lines", "W", ReviewWindow.toggleWrap),
             c(state?.showRead == true ? "Hide Read Files" : "Show Read Files", "⇧R", ReviewWindow.toggleDone),
             c(Settings.isSidebarHidden ? "Show the List" : "Hide the List", "⌃⌘S", ReviewWindow.toggleSidebar), c("Find in This File…", "⌘F", ReviewWindow.find),
             Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
@@ -446,7 +455,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     /// Keys without ⌘. By their place, so they work in any alphabet.
     private func handle(_ e: NSEvent) -> Bool {
         let m = e.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard !m.contains(.command) || [125, 126].contains(e.keyCode), !m.contains(.control) else { return false }
+        guard !m.contains(.command) || (123...126).contains(e.keyCode), !m.contains(.control) else { return false }
         let shift = m.contains(.shift), option = m.contains(.option)
         switch e.keyCode {
         case 49: readOn(!shift)
@@ -454,6 +463,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case 40 where !option: previousChange(nil)
         case 125: m.contains(.command) ? code.move(toEnd: true) : option ? nextChange(nil) : code.move(rows: 3)
         case 126: m.contains(.command) ? code.move(toEnd: false) : option ? previousChange(nil) : code.move(rows: -3)
+        case 123 where !option: return m.contains(.command) ? code.move(toSide: false) : code.move(aside: -8)
+        case 124 where !option: return m.contains(.command) ? code.move(toSide: true) : code.move(aside: 8)
         case 98: shift ? previousChange(nil) : nextChange(nil)
         case 30: nextFile(nil)
         case 33: previousFile(nil)
@@ -461,6 +472,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case 15: shift ? toggleDone(nil) : toggleRead(nil)
         case 31: shift ? toggleOldAll(nil) : toggleOld(nil)
         case 3: toggleFold(nil)
+        case 13: toggleWrap(nil)
         case 6: shift ? toggleBlocks(nil) : toggleBlock(nil)
         case 0: toggleAll(nil)
         case 8 where state?.open?.takesComments == true: comment(nil)
@@ -500,6 +512,10 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     @objc func toggleBlock(_ s: Any?) { code.flush(); send(.toggleBlock(line: nil, sight: code.sight)) }
     @objc func toggleBlocks(_ s: Any?) { send(.toggleBlocks) }
     @objc func toggleFold(_ s: Any?) { send(.setFold(fold: !(state?.fold ?? false))) }
+    @objc func toggleWrap(_ s: Any?) {
+        guard isText, let o = state?.open, code.hasLongLines else { return }
+        send(.setWrap(wrap: !o.wraps))
+    }
     @objc func toggleAll(_ s: Any?) { send(.showAll(all: !(state?.all ?? false))) }
     @objc func toggleDone(_ s: Any?) { send(.showRead(read: !(state?.showRead ?? false))) }
     @objc func toggleRead(_ s: Any?) { if let o = state?.open, o.status != nil { send(.setRead(path: o.path, read: !o.read)) } }
@@ -515,12 +531,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     @objc func showRequest(_ s: Any?) { state?.request.flatMap { URL(string: $0.link) }.map { AppDelegate.shared.openLink($0) } }
     /// The box that is open, or one at the line that is read.
     @objc func comment(_ s: Any?) {
-        if code.selectedText == nil, let c = state?.open?.comment, !code.box.isHidden { return write(at: c.at) }
+        if code.selectedText == nil, state?.open?.comment != nil, !code.box.isHidden { return code.box.focus() }
         code.commentPlace.map(write)
     }
 
     private func write(at line: LineItem) {
-        if state?.open?.comment?.at == line, !code.box.isHidden { code.box.focus() } else { send(.comment(old: line.old, line: line.line)) }
+        if let c = state?.open?.comment, c.at == line, c.reply == nil, !code.box.isHidden { code.box.focus() } else { send(.comment(old: line.old, line: line.line)) }
     }
 
     /// What can be done about a comment that isn't there.
@@ -529,12 +545,12 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case let .noAccount(address), let .denied(address), let .readOnly(address):
             // With the new token its place is asked for again.
             begin(.token(address)) { [weak self] in
-                guard let self, let at = state?.open?.comment?.at else { return }
-                send(.comment(old: at.old, line: at.line))
+                guard let self, let c = state?.open?.comment else { return }
+                send(c.reply.map { .reply(thread: $0) } ?? .comment(old: c.at.old, line: c.at.line))
             }
         case .noVersion: getLatest(nil)
         case .unsure: showRequest(nil)
-        case .unreachable, .noRequest, .notThere, .refused: break
+        case .unreachable, .noRequest, .noThread, .notThere, .refused: break
         }
     }
 
@@ -548,6 +564,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let has = s?.stage == .review || s?.stage == .proposal
         switch item.action {
         case #selector(toggleFold): i?.title = tr(s?.fold == true ? "Show Whole Files" : "Show Only Changes"); return isText
+        case #selector(toggleWrap): i?.title = tr(s?.open?.wraps == false ? "Wrap Long Lines" : "Don’t Wrap Long Lines"); return isText && code.hasLongLines
         case #selector(toggleAll): i?.title = tr(s?.all == true ? "Hide Unchanged Files" : "Show Unchanged Files"); return has
         case #selector(toggleDone): i?.title = tr(s?.showRead == true ? "Hide Read Files" : "Show Read Files"); return has
         case #selector(toggleRead): i?.title = tr(s?.open?.read == true ? "Mark as Not Read" : "Mark as Read"); return isReading && s?.open?.status != nil
@@ -789,7 +806,7 @@ private final class Sidebar: DragStrip {
 private final class HostView: NSView, Styled {
     let bar = DragStrip()
     let panel = IconButton("sidebar.left"), back = IconButton("chevron.up"), next = IconButton("chevron.down")
-    let old = IconButton("clock.arrow.circlepath"), fold = IconButton("arrow.up.and.line.horizontal.and.arrow.down"), read = IconButton("circle")
+    let old = IconButton("clock.arrow.circlepath"), fold = IconButton("arrow.up.and.line.horizontal.and.arrow.down"), wrap = IconButton("arrow.left.and.right"), read = IconButton("circle")
     private let name = Label("", .rowStrong), place = Label("", .row, { $0.dim }), size = Label("", .number, { $0.dim }), number = Label("", .number, { $0.dim }, align: .right)
     let find = FindStrip(), code = CodeView(), start = StartCard(), welcome = Welcome(), note = FileNote()
     private let edge = CALayer()
@@ -808,10 +825,12 @@ private final class HostView: NSView, Styled {
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         for v in [code, note, find, start, welcome, bar] as [NSView] { addSubview(v) }
-        for v in [panel, name, place, size, number, back, next, old, fold, read] as [NSView] { bar.addSubview(v) }
+        for v in [panel, name, place, size, number, back, next, old, fold, wrap, read] as [NSView] { bar.addSubview(v) }
         place.lineBreakMode = .byTruncatingMiddle
         edge.zPosition = 10
         layer?.addSublayer(edge)
+        // With all of a line seen there is nothing to wrap.
+        code.onFit = { [weak self] in if let self { wrap.isEnabled = code.hasLongLines } }
         panel.name(tr("Show or hide the list"), "⌃⌘S")
         back.name(tr("Show the previous change"), "K")
         next.name(tr("Show the next change"), "J")
@@ -835,7 +854,7 @@ private final class HostView: NSView, Styled {
 
     func show(_ d: Doc?, _ s: Snapshot) {
         let o = s.stage == .review ? s.open : nil, isChanged = o?.status != nil
-        for v in [back, next, fold] { v.isHidden = o == nil }
+        for v in [back, next, fold, wrap] { v.isHidden = o == nil }
         old.isHidden = o == nil || !isChanged
         read.isHidden = old.isHidden
         guard let o else {
@@ -857,6 +876,8 @@ private final class HostView: NSView, Styled {
         old.name(tr(isOpen ? "Hide the old code" : "Show the old code"), "O")
         fold.isEnabled = !(d?.changes.isEmpty ?? true)
         fold.name(tr(s.fold ? "Show whole files" : "Show only changes"), "F")
+        (wrap.isOn, wrap.isEnabled) = (!o.wraps, d != nil && code.hasLongLines)
+        wrap.name(tr(o.wraps ? "Don’t wrap long lines" : "Wrap long lines"), "W")
         (read.symbol, read.isLit) = (o.read ? "checkmark.circle.fill" : "circle", o.read)
         read.name(tr(o.read ? "Mark as not read" : "Mark as read"), "R")
         let words = d.flatMap { FileNote.words($0, isChanged: isChanged) }
@@ -899,7 +920,7 @@ private final class HostView: NSView, Styled {
         bar.frame = NSRect(x: 0, y: 0, width: b.width, height: h)
         panel.frame.origin = NSPoint(x: left, y: y)
         var right = b.width - Island.Button.edge
-        for (v, gap) in [(read, 2), (fold, 2), (old, 14), (next, 2), (back, 6)] as [(IconButton, CGFloat)] where !v.isHidden {
+        for (v, gap) in [(read, 2), (wrap, 2), (fold, 2), (old, 14), (next, 2), (back, 6)] as [(IconButton, CGFloat)] where !v.isHidden {
             right -= Island.Button.width
             v.frame.origin = NSPoint(x: right, y: y)
             right -= gap
@@ -912,7 +933,7 @@ private final class HostView: NSView, Styled {
         let title = min(name.wide, max(0, right - x))
         name.frame = NSRect(x: x, y: 10, width: title, height: 18)
         x += title + 10
-        let sum = min(size.wide, max(0, right - x))
+        let sum = size.wide <= right - x ? size.wide : 0
         let room = max(0, right - x - (sum > 0 ? sum + 10 : 0)), folder = room > 50 ? min(place.wide, room) : 0
         place.frame = NSRect(x: x, y: 10, width: folder, height: 18)
         if folder > 0 { x += folder + 10 }

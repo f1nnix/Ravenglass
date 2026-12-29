@@ -12,8 +12,10 @@
 //   buttons                every button that is seen gets the clicks on it
 //   panel                  the system's open panel is here; cancel it
 //   choose PATH            from now on it isn't asked: this is the answer
+//   front                  the program is in front again
 //   window N               go on in the N-th window; the first is 1
 //   roll X Y D N           the wheel N times, 8 ms apart
+//   aside X Y D N          the same to the side
 //   do ACTION [TITLE]      an item of the menu: find:, toggleSidebar: …
 //   cannot ACTION          that item is disabled now
 //   run COMMAND            in the folder: what the agent would do
@@ -128,6 +130,9 @@ import RavenglassRust
             window = AppDelegate.shared.windows[i]
             show()
             await settle()
+        case "front":
+            AppDelegate.shared.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+            await settle()
         case "key": for k in words.dropFirst() { press(k); await turn() }
         case "type":
             if let e = window.firstResponder as? NSTextView { e.insertText(rest, replacementRange: NSRange(location: NSNotFound, length: 0)) }
@@ -165,6 +170,8 @@ import RavenglassRust
         case "wheel": wheel(n[0], n[1], n[2])
         case "roll":
             for _ in 0..<Int(n[3]) { wheel(n[0], n[1], n[2]); try? await Task.sleep(for: .milliseconds(8)) }
+        case "aside":
+            for _ in 0..<Int(n[3]) { wheel(n[0], n[1], 0, n[2]); try? await Task.sleep(for: .milliseconds(8)) }
         case "do": choose(words[1], title: words.dropFirst(2).joined(separator: " "))
         case "cannot":
             guard let menu = NSApp.mainMenu else { return }
@@ -248,6 +255,8 @@ import RavenglassRust
         case "current": o?.current.map(String.init) ?? ""
         case "old": o.map { $0.old.map(String.init).joined(separator: ",") } ?? ""
         case "fold": "\(s?.fold ?? false)"
+        case "wraps": "\(o?.wraps ?? true)"
+        case "aside": "\(Int(window.code.scroll.aside.rounded()))"
         case "closed": o.map { $0.closed.map(String.init).joined(separator: ",") } ?? ""
         case "all": "\(s?.all ?? false)"
         case "shows": "\(s?.showRead ?? false)"
@@ -279,6 +288,12 @@ import RavenglassRust
         case "comment-says": o?.comment == nil ? "" : window.code.box.says
         case "comment-at": o?.comment.map { "\($0.at.old ? "old " : "")\($0.at.line)" } ?? ""
         case "drafts": o?.drafts.map { "\($0.old ? "old " : "")\($0.line)" }.joined(separator: ",") ?? ""
+        // Threads of the file: the line, who says what; and the files with some.
+        case "threads": o?.threads.map { t in "\(t.at.old ? "old " : "")\(t.at.line)\(t.isResolved ? " resolved" : "")\(t.isUnfolded ? "" : " folded") " + t.notes.map { "\($0.author): \($0.text.replacingOccurrences(of: "\n", with: "|"))" }.joined(separator: " / ") }.joined(separator: "; ") ?? ""
+        // As they are read on the screen.
+        case "thread-says": window.code.threads.values.filter { !$0.isHidden }.sorted { $0.frame.minY < $1.frame.minY }.map(\.says).joined(separator: "; ").replacingOccurrences(of: "\n", with: "|").split(separator: " ").joined(separator: " ")
+        case "chosen": (window.firstResponder as? NSTextView).map { ($0.string as NSString).substring(with: $0.selectedRange()) } ?? ""
+        case "bubbles": window.tree.rows.filter { $0.threads > 0 || $0.isWritten }.map { "\($0.name) \($0.threads)\($0.isWritten ? " written" : "")" }.joined(separator: ", ")
         case "writing": "\(window.code.box.hasFocus)"
         case "folder": window.folder ?? ""
         case "link": link
@@ -381,7 +396,7 @@ import RavenglassRust
 
     private static let codes: [String: UInt16] = [
         "space": 49, "return": 36, "esc": 53, "up": 126, "down": 125, "left": 123, "right": 124, "pageup": 116, "pagedown": 121, "home": 115, "end": 119, "delete": 51,
-        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6, "c": 8,
+        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6, "c": 8, "w": 13,
     ]
 
     private func press(_ name: String) {
@@ -419,8 +434,11 @@ import RavenglassRust
         if type == .mouseMoved, let v = window.contentView?.hitTest(p) { v.mouseMoved(with: e) } else { NSApp.postEvent(e, atStart: false) }
     }
 
-    private func wheel(_ x: CGFloat, _ y: CGFloat, _ d: CGFloat) {
-        guard let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-d), wheel2: 0, wheel3: 0), let e = NSEvent(cgEvent: c) else { return }
+    private func wheel(_ x: CGFloat, _ y: CGFloat, _ d: CGFloat, _ aside: CGFloat = 0) {
+        guard let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-d), wheel2: Int32(-aside), wheel3: 0) else { return }
+        // Without the time all of them would be one movement, along one axis.
+        c.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        guard let e = NSEvent(cgEvent: c) else { return }
         var v = window.contentView?.hitTest(NSPoint(x: x, y: window.frame.height - y))
         while let u = v, !(u is NSScrollView) { v = u.superview }
         v?.scrollWheel(with: e)

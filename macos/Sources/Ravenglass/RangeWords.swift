@@ -90,9 +90,18 @@ enum RangeWords {
         case let .unreachable(address, message): tr("%@ can’t be reached. %@", GitLab.host(address), message)
         case let .unsure(address, message): tr("The comment was sent, but %@ didn’t answer. It may be there already: look before you send it again.", GitLab.host(address)) + (message.isEmpty ? "" : " " + message)
         case .noRequest: tr("There is no such merge request, or your account can’t see it")
+        case .noThread: tr("This thread was deleted at GitLab")
         case .noVersion: tr("This folder isn’t at any version of the merge request that GitLab knows")
         case .notThere: tr("This line isn’t in the merge request, only in this folder")
         case let .refused(message): tr("The comment wasn’t sent. %@", message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    /// Shorter: it is read in passing.
+    static func noThreads(_ t: CommentTrouble) -> String {
+        switch t {
+        case .noAccount, .denied: trouble(t)
+        default: tr("Comments from GitLab can’t be loaded now")
         }
     }
 

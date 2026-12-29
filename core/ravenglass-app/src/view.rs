@@ -11,6 +11,7 @@ use crate::model::{Model, PaletteKind, Phase, Reveal, Toast};
 use crate::ops::{Commit, ListError, Range, Repo, Status};
 use crate::points::PointRow;
 use crate::requests::{Request, RequestRow};
+use crate::threads::Note;
 
 #[derive(Clone, Debug, Default)]
 pub struct ViewModel {
@@ -54,6 +55,8 @@ pub struct ViewModel {
     pub toast: Option<(u64, Toast)>,
     /// Why what was chosen can't be compared.
     pub refused: Option<ListError>,
+    /// Why the threads can't be got.
+    pub missing: Option<CommentTrouble>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +75,9 @@ pub struct TreeRow {
     /// It changed after it was read.
     pub again: bool,
     pub picked: bool,
+    /// Threads in it that aren't resolved; it has a comment that isn't sent.
+    pub threads: u32,
+    pub written: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +91,8 @@ pub struct OpenView {
     pub old: BTreeSet<u32>,
     pub gaps: BTreeSet<u32>,
     pub closed: BTreeSet<u32>,
+    /// Its long lines are broken to fit the window.
+    pub wraps: bool,
     pub read: bool,
     pub again: bool,
     /// Its number among the changed files, from 1; 0: it didn't change.
@@ -94,6 +102,25 @@ pub struct OpenView {
     /// Lines with a comment that isn't sent; `true`: of the old text.
     pub drafts: Vec<(bool, u32)>,
     pub comment: Option<CommentView>,
+    /// From the first line to the last.
+    pub threads: Vec<ThreadView>,
+}
+
+/// A thread under a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadView {
+    pub id: String,
+    pub old: bool,
+    pub line: u32,
+    /// Its own line isn't there any more.
+    pub moved: bool,
+    /// It is about the file, not about a line.
+    pub of_file: bool,
+    pub is_resolved: bool,
+    pub is_unfolded: bool,
+    /// An answer was begun, and isn't sent.
+    pub has_draft: bool,
+    pub notes: Vec<Note>,
 }
 
 /// The box a comment is written in.
@@ -104,6 +131,8 @@ pub struct CommentView {
     pub old: bool,
     pub line: u32,
     pub text: String,
+    /// The thread it answers in.
+    pub reply: Option<String>,
     /// In whose name.
     pub user: String,
     pub is_sending: bool,
@@ -130,7 +159,8 @@ fn comment(m: &Model, d: &Draft) -> CommentView {
     let address = m.saved.request.as_ref().map(|r| r.address.clone()).unwrap_or_default();
     let user = m.hub.accounts.iter().find(|a| a.address == address).map(|a| a.user.clone()).unwrap_or_default();
     let unsure = (d.unsure && !d.is_sending).then_some(CommentTrouble::Unsure { address, why: String::new() });
-    CommentView { id: d.id, old: d.old, line: d.line, text: d.text.clone(), user, is_sending: d.is_sending, trouble: d.trouble.clone().or(unsure) }
+    let (old, line) = m.place_of(d);
+    CommentView { id: d.id, old, line, text: d.text.clone(), reply: d.reply.clone(), user, is_sending: d.is_sending, trouble: d.trouble.clone().or(unsure) }
 }
 
 pub fn view(m: &Model) -> ViewModel {
@@ -166,12 +196,24 @@ pub fn view(m: &Model) -> ViewModel {
                 old: o.old.clone(),
                 gaps: o.gaps.clone(),
                 closed: o.closed.clone(),
+                wraps: !m.whole.contains(&*o.path),
                 read: m.read.contains_key(&*o.path),
                 again: m.again.contains(&*o.path),
                 position: m.position(),
                 takes_comments: o.doc.as_ref().is_some_and(|d| m.takes_comments(&o.path, d)),
-                drafts: m.saved.drafts.iter().filter(|d| *d.path == *o.path && !d.text.trim().is_empty()).map(|d| (d.old, d.line)).collect(),
+                drafts: m.saved.drafts.iter().filter(|d| *d.path == *o.path && !d.text.trim().is_empty()).map(|d| m.place_of(d)).collect(),
                 comment: m.saved.drafts.iter().find(|d| Some(d.id) == m.writing && *d.path == *o.path).map(|d| comment(m, d)),
+                threads: m.seated().into_iter().map(|(t, s)| ThreadView {
+                    id: t.id.clone(),
+                    old: s.old,
+                    line: s.line,
+                    moved: s.moved,
+                    of_file: t.spot.old_line.or(t.spot.new_line).is_none(),
+                    is_resolved: t.is_resolved,
+                    is_unfolded: m.is_unfolded(t),
+                    has_draft: m.saved.drafts.iter().any(|d| d.reply.as_ref() == Some(&t.id) && !d.text.trim().is_empty()),
+                    notes: t.notes.clone(),
+                }).collect(),
             }
         }),
         reveal: m.reveal,
@@ -185,5 +227,6 @@ pub fn view(m: &Model) -> ViewModel {
         placed: m.hub.placed.clone(),
         toast: m.toast,
         refused: m.refused.clone(),
+        missing: m.threads.trouble.clone(),
     }
 }

@@ -28,6 +28,15 @@ frames unfold key f
 wait
 frames old key o
 wait
+frames whole key w
+wait
+frames roll-aside aside 700 400 60 100
+wait
+print path aside
+frames roll-whole roll 700 400 60 100
+wait
+frames broken key w
+wait
 frames files do goToFile:
 wait
 time letter type e

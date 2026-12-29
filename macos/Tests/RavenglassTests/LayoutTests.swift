@@ -21,6 +21,20 @@ final class ShapeTests: XCTestCase {
         XCTAssertEqual(s.breaks, [0, 20, 38])
     }
 
+    func testOfAWholeLineOnlyWhatIsSeenIsDrawnUpToTheEndsOfItsWords() {
+        let s = Shape("one two three four five", width: .max)
+        XCTAssertEqual(s.breaks, [0])
+        XCTAssertEqual(s.units(ofRow: 0, from: 5, to: 10), 4..<13)
+        XCTAssertEqual(s.units(ofRow: 0, from: 0, to: 100), 0..<23)
+        XCTAssertEqual(s.units(ofRow: 0, from: 90, to: 100), 19..<23)
+        XCTAssertEqual(Shape("", width: .max).units(ofRow: 0, from: 5, to: 10), 0..<0)
+        // A word without end isn't drawn whole, nor is a face cut in two.
+        let long = Shape(String(repeating: "\u{1F600}", count: 500), width: .max).units(ofRow: 0, from: 400, to: 500)
+        XCTAssertLessThan(long.count, 240)
+        XCTAssertEqual(long.lowerBound % 2, 0)
+        XCTAssertEqual(long.upperBound % 2, 0)
+    }
+
     func testTabsWideLettersAndMarksHaveTheirCells() {
         let s = Shape("\ta漢\u{1F600}e\u{301}z", width: 80)
         // tab 4, a, two of 漢, two of the face, e with its mark, z

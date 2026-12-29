@@ -44,9 +44,8 @@ import Islands
         return glyphs[i]
     }
 
-    /// The colour of every unit of a row, as runs.
-    func text(_ ctx: CGContext, _ shape: Shape, part: Int, side: Side, line: Int, x: CGFloat, top: CGFloat = 0, look: Look, plain: CGColor? = nil) {
-        let range = shape.units(ofRow: part)
+    /// The colour of every unit of a row, as runs. `range`: what is seen of it.
+    func text(_ ctx: CGContext, _ shape: Shape, part: Int, _ range: Range<Int>, side: Side, line: Int, x: CGFloat, top: CGFloat = 0, look: Look, plain: CGColor? = nil) {
         guard !range.isEmpty else { return }
         var at = range.lowerBound
         if plain == nil {

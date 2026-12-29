@@ -10,10 +10,16 @@ doesn't.
 Its token is `test-token`, of the user ann; with `read-only` one can read,
 but not comment. A comment is taken only if it names a version and a line that
 the request has, as GitLab does, and is then in FOLDER/comments, one in a line.
-While FOLDER/silent is there, it takes comments and doesn't say so. FOLDER/pid
-is for a script that wants it gone.
+While FOLDER/silent is there, it takes comments and doesn't say so; while
+FOLDER/lost is, it neither takes them nor says anything. FOLDER/pid is for a
+script that wants it gone.
+
+The request 42 has threads already. What a script writes into FOLDER/answer is
+Bea's answer in the last one, there the next time it is asked for them; with
+FOLDER/deleted the last one is gone.
 """
-import json, os, signal, subprocess, sys
+import json, os, signal, subprocess, sys, threading
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingTCPServer
@@ -28,8 +34,9 @@ def git(where, *args):
     return subprocess.run(["git", "-C", str(where), *who, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def push(n, branch, what, change):
-    git(author, "switch", "-q", "-C", branch, "origin/main")
+def push(n, branch, what, change, over=None):
+    git(author, "switch", "-q", "-C", branch, over or "origin/main")
+    if over: git(author, "checkout", "-q", "origin/main", "--", *change)
     for path, edit in change.items():
         p = author / path
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -48,10 +55,10 @@ address = f"http://localhost:{port}"
 git(at, "clone", "-q", "--bare", str(shop), str(server))
 git(at, "clone", "-q", str(server), str(author))
 card = "import Foundation\n\n/// Paid with instead of money.\nstruct GiftCard {\n    let code: String\n    var left: Decimal\n\n    mutating func pay(_ sum: Decimal) -> Decimal {\n        let paid = min(left, sum)\n        left -= paid\n        return paid\n    }\n}\n"
-push(42, "gift-cards", "Gift cards", {
-    "Sources/Billing/GiftCard.swift": lambda s: card,
-    "Sources/Billing/Invoice.swift": lambda s: s.replace("var total: Decimal = 0", "var total: Decimal = 0\n    /// Taken off after the tax.\n    var cards: [GiftCard] = []"),
-})
+def pay(when): return lambda s: s.replace("var total: Decimal = 0", f"var total: Decimal = 0\n    /// Taken off {when} the tax.\n    var cards: [GiftCard] = []")
+push(42, "gift-cards", "Gift cards", {"Sources/Billing/GiftCard.swift": lambda s: card, "Sources/Billing/Invoice.swift": pay("before")})
+first = git(author, "rev-parse", "HEAD")
+push(42, "gift-cards", "Gift cards are taken off after the tax", {"Sources/Billing/Invoice.swift": pay("after")}, over=first)
 push(41, "tax-rounding", "Taxes are rounded once", {"Sources/Billing/Tax.swift": lambda s: s.replace("limit: Int = 10", "limit: Int = 12")})
 # Another project, for git to fetch: plain files are enough for that.
 site, pages = at / "site.git", at / "pages"
@@ -85,6 +92,46 @@ def versions(n):
     return [{"id": len(all) - i, "head_commit_sha": c, "base_commit_sha": base, "start_commit_sha": base} for i, c in enumerate(all)]
 
 
+lock, ids = threading.Lock(), iter(range(1000, 10**9))
+people = {"ann": "Ann Lee", "bea": "Bea Moss", "carl": "Carl Lind"}
+
+
+def note(user, text, position=None, hours=0.0, resolved=False, system=False):
+    time = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return {"id": next(ids), "type": "DiffNote" if position else None, "body": text, "author": {"id": 1, "username": user, "name": people[user]}, "created_at": time, "system": system,
+            "resolvable": position is not None, "resolved": resolved, **({"position": position} if position else {})}
+
+
+def thread(*notes): return {"id": f"{next(ids):040x}", "individual_note": len(notes) == 1 and not notes[0]["resolvable"], "notes": list(notes)}
+
+
+def position(head, path, old, new):
+    base = git(server, "rev-parse", "main")
+    return {"base_sha": base, "start_sha": base, "head_sha": head, "old_path": path, "new_path": path, "position_type": "text", "old_line": old, "new_line": new, "line_range": None}
+
+
+early, late = position(first, "Sources/Billing/Invoice.swift", None, 7), position(git(author, "rev-parse", "gift-cards"), "Sources/Billing/Invoice.swift", None, 8)
+threads = {42: [
+    thread(note("bea", "added 1 commit", hours=50, system=True)),
+    thread(note("bea", "Ready for a look", hours=49)),
+    thread(note("carl", "After the tax, I think: a card is money, not a discount.", early, 48, True), note("bea", "Right, done", early, 30, True)),
+    thread(note("carl", "Can an order be paid with **the same card** twice? `GiftCard` has no identity here, so nobody would notice.", late, 5), note("bea", "Not yet. What about this:\n\n```suggestion:-0+0\n    private(set) var cards: [GiftCard] = []\n```\n\nand a method that looks at the codes, as in https://example.com/shop/payments", late, 2)),
+], 41: []}
+
+
+def said(n):
+    """The threads of a request, with what a script wants to be there."""
+    with lock:
+        if (at / "answer").exists():
+            last = threads[n][-1]
+            last["notes"].append(note("bea", (at / "answer").read_text().strip(), last["notes"][0].get("position")))
+            (at / "answer").unlink()
+        if (at / "deleted").exists():
+            threads[n].pop()
+            (at / "deleted").unlink()
+        return list(threads[n])
+
+
 def refuses(n, body):
     """Why GitLab wouldn't take a comment."""
     p = body.get("position", {})
@@ -110,12 +157,23 @@ class Answers(BaseHTTPRequestHandler):
         for n in (42, 41):
             if path == f"/api/v4/projects/shop/web/merge_requests/{n}/discussions":
                 if self.headers.get("Content-Type") != "application/json": return self.say(415, {"error": "The provided content-type is not supported."})
-                said = json.loads(body)
-                if why := refuses(n, said): return self.say(400, {"message": why})
-                p = said["position"]
-                with open(at / "comments", "a") as f: f.write(f"{n} {p['new_path']} {p.get('old_line', '-')} {p.get('new_line', '-')} {json.dumps(said['body'], ensure_ascii=False)}\n")
+                sent = json.loads(body)
+                if why := refuses(n, sent): return self.say(400, {"message": why})
+                p = sent["position"]
+                if (at / "lost").exists(): return self.say(504, {})
+                with open(at / "comments", "a") as f: f.write(f"{n} {p['new_path']} {p.get('old_line', '-')} {p.get('new_line', '-')} {json.dumps(sent['body'], ensure_ascii=False)}\n")
+                new = thread(note("ann", sent["body"], {**p, "old_line": p.get("old_line"), "new_line": p.get("new_line")}))
+                with lock: threads[n].append(new)
                 if (at / "silent").exists(): return self.say(504, {})
-                return self.say(201, {"id": "1", "notes": []})
+                return self.say(201, new)
+            for t in threads[n]:
+                if path == f"/api/v4/projects/shop/web/merge_requests/{n}/discussions/{t['id']}/notes":
+                    sent = json.loads(body)
+                    if set(sent) != {"body"} or not sent["body"].strip(): return self.say(400, {"message": "body is missing"})
+                    with open(at / "comments", "a") as f: f.write(f"{n} answer {json.dumps(sent['body'], ensure_ascii=False)}\n")
+                    new = note("ann", sent["body"], t["notes"][0].get("position"))
+                    with lock: t["notes"].append(new)
+                    return self.say(201, new)
         self.say(404, {"message": "404 Not found"})
 
     def do_GET(self):
@@ -140,6 +198,9 @@ class Answers(BaseHTTPRequestHandler):
         if path == "projects/shop/site": return self.say(200, {"path_with_namespace": "shop/site", "ssh_url_to_repo": "ssh://git@127.0.0.1:1/shop/site.git"})
         for n in (42, 41):
             if path == f"projects/shop/web/merge_requests/{n}/versions": return self.say(200, versions(n))
+            if path == f"projects/shop/web/merge_requests/{n}/discussions":
+                size, page = int(query.get("per_page", 20)), int(query.get("page", 1))
+                return self.say(200, said(n)[size * (page - 1):size * page])
         for r in (cards, taxes, other):
             if path == f"projects/{r['references']['full'].replace('!', '/merge_requests/')}": return self.say(200, r)
         self.say(404, {"message": "404 Not found"})

@@ -1,0 +1,102 @@
+// What people wrote at GitLab, as it is read here. It is Markdown: emphasis,
+// code and links are shown as such, the rest as it was typed.
+
+import AppKit
+import Islands
+import RavenglassRust
+
+@MainActor enum NoteText {
+    /// All of a thread: who, when, and under that what.
+    static func make(_ t: ThreadItem) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for (i, n) in t.notes.enumerated() {
+            if i > 0 { out.append(NSAttributedString(string: "\n")) }
+            let said = [Words.ago(n.time)] + (i == 0 ? about(t) : [])
+            let head = NSMutableAttributedString(string: n.author, attributes: [.font: Island.Text.rowStrong.font, .foregroundColor: Look.now.text.ns])
+            head.append(NSAttributedString(string: "  " + said.joined(separator: " · ") + "\n", attributes: [.font: Island.Text.small.font, .foregroundColor: Look.now.dim.ns]))
+            head.addAttribute(.paragraphStyle, value: style(before: i > 0 ? Island.Page.between : 0, after: 2), range: NSRange(location: 0, length: head.length))
+            out.append(head)
+            out.append(body(n.text))
+        }
+        return out
+    }
+
+    /// What has to be known about its place.
+    static func about(_ t: ThreadItem) -> [String] {
+        [t.isOfFile ? tr("about the whole file") : t.hasMoved ? tr("the line has changed since") : nil, t.isResolved ? tr("resolved") : nil].compactMap { $0 }
+    }
+
+    /// Its beginning, for a row.
+    static func line(_ n: NoteItem) -> String {
+        let first = n.text.split(whereSeparator: \.isNewline).first { !isFence($0) } ?? ""
+        return prose(String(first)).string.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func style(before: CGFloat = 0, after: CGFloat = 0) -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        (p.paragraphSpacingBefore, p.paragraphSpacing) = (before, after)
+        return p
+    }
+
+    private static func isFence(_ line: Substring) -> Bool {
+        let l = line.drop { $0 == " " }
+        return l.hasPrefix("```") || l.hasPrefix("~~~")
+    }
+
+    private static func body(_ text: String) -> NSAttributedString {
+        let out = NSMutableAttributedString(), lines = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
+        var part: [Substring] = [], isCode = false
+        let end = {
+            guard !part.isEmpty else { return }
+            if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: plain)) }
+            out.append(isCode ? NSAttributedString(string: part.joined(separator: "\n"), attributes: code) : prose(part.joined(separator: "\n")))
+            part = []
+        }
+        for l in lines {
+            guard isFence(l) else { part.append(l); continue }
+            end()
+            // How GitLab writes down a change that is proposed.
+            if !isCode, l.contains("suggestion") {
+                if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: plain)) }
+                out.append(NSAttributedString(string: tr("Proposed instead:"), attributes: [.font: Island.Text.small.font, .foregroundColor: Look.now.dim.ns, .paragraphStyle: style()]))
+            }
+            isCode.toggle()
+        }
+        end()
+        return out
+    }
+
+    private static var plain: [NSAttributedString.Key: Any] { [.font: Island.Text.row.font, .foregroundColor: Look.now.text.ns, .paragraphStyle: style()] }
+    private static var code: [NSAttributedString.Key: Any] { [.font: Island.Text.code.font, .foregroundColor: Look.now.text.ns, .paragraphStyle: style()] }
+
+    private static func prose(_ s: String) -> NSAttributedString {
+        let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+        guard let read = try? AttributedString(markdown: s, options: options) else { return NSAttributedString(string: s, attributes: plain) }
+        let out = NSMutableAttributedString()
+        for r in read.runs {
+            var a = plain
+            let intent = r.inlinePresentationIntent ?? []
+            if intent.contains(.code) { a[.font] = Island.Text.code.font }
+            if intent.contains(.stronglyEmphasized) { a[.font] = Island.Text.rowStrong.font }
+            if intent.contains(.emphasized), let f = a[.font] as? NSFont { a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
+            if intent.contains(.strikethrough) { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = (r.link ?? r.imageURL).flatMap(safe) { a[.link] = link }
+            out.append(NSAttributedString(string: String(read[r.range].characters), attributes: a))
+        }
+        // An address that is written as it is.
+        let all = NSRange(location: 0, length: out.length)
+        addresses?.enumerateMatches(in: out.string, range: all) { m, _, _ in
+            guard let m, let link = m.url.flatMap(safe), out.attribute(.link, at: m.range.location, effectiveRange: nil) == nil else { return }
+            out.addAttribute(.link, value: link, range: m.range)
+        }
+        return out
+    }
+
+    /// One for all: to make it takes longer than to read a note.
+    private static let addresses = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Somebody else wrote it: it may lead to a page, never into a program.
+    private static func safe(_ url: URL) -> URL? {
+        ["http", "https"].contains(url.scheme?.lowercased()) && url.host() != nil ? url : nil
+    }
+}

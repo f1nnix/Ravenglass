@@ -22,7 +22,9 @@ enum Words {
     }()
 
     static func ago(_ time: Int64) -> String {
-        age.localizedString(for: Date(timeIntervalSince1970: TimeInterval(time)), relativeTo: Date())
+        // A server's clock may be a little ahead.
+        if abs(Date().timeIntervalSince1970 - TimeInterval(time)) < 60 { return tr("just now") }
+        return age.localizedString(for: Date(timeIntervalSince1970: TimeInterval(time)), relativeTo: Date())
     }
 
     static func home(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }

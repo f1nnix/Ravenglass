@@ -11,6 +11,7 @@ use crate::hub::Hub;
 use crate::ops::*;
 use crate::points::{self, PointKind, PointRow};
 use crate::saved::{Closed, Place, Review, Saved};
+use crate::threads::Threads;
 use crate::tree::Tree;
 use crate::view::{PaletteRow, TreeRow};
 use crate::{Event, Nap, Out, PaletteInput, Reply, fuzzy};
@@ -70,6 +71,8 @@ pub enum Toast {
     /// The comment is at GitLab; it isn't, and its box isn't on the screen.
     Commented,
     NotSent,
+    /// The threads can't be got: `Threads::trouble` says why.
+    NoThreads,
 }
 
 /// Where a file is to be opened.
@@ -101,6 +104,8 @@ pub struct Open {
     pub gaps: BTreeSet<u32>,
     /// Blocks that are folded, by their first lines.
     pub closed: BTreeSet<u32>,
+    /// Threads whose old lines were shown.
+    pub(crate) shown: BTreeSet<String>,
     want: Want,
     /// The screen is on its way to `current`: until it is said to be
     /// somewhere, that is where the reader is.
@@ -145,7 +150,10 @@ pub struct Model {
     pub all: bool,
     pub show_read: bool,
     pub read: BTreeMap<String, u64>,
+    pub(crate) said: BTreeMap<String, u64>,
     pub again: BTreeSet<String>,
+    /// Files whose long lines aren't broken.
+    pub whole: BTreeSet<String>,
     pub rows: Arc<Vec<TreeRow>>,
     pub palette: Option<Palette>,
     pub toast: Option<(u64, Toast)>,
@@ -176,9 +184,11 @@ pub struct Model {
     pub(crate) saved: Saved,
     /// The comment whose box is open.
     pub(crate) writing: Option<u64>,
+    /// What is written at GitLab.
+    pub(crate) threads: Threads,
     last_saved: String,
     nap: bool,
-    stale: bool,
+    pub(crate) stale: bool,
 }
 
 /// Files read at once.
@@ -199,7 +209,10 @@ impl Model {
                 }
             }
             Event::SetRange(range) => self.set_range(range, out),
-            Event::Refresh => self.list(out),
+            Event::Refresh => {
+                self.list(out);
+                self.ask_threads(out);
+            }
             Event::Quitting => self.save(out),
             Event::Select(path) => {
                 if self.phase == Phase::Proposal {
@@ -233,6 +246,15 @@ impl Model {
                 self.fold = fold;
                 if let Some(open) = &mut self.open {
                     open.gaps.clear();
+                }
+                self.touch(out);
+            }
+            Event::SetWrap(wrap) => {
+                let Some(path) = self.open.as_ref().map(|o| o.path.to_string()) else { return };
+                if wrap {
+                    self.whole.remove(&path);
+                } else {
+                    self.whole.insert(path);
                 }
                 self.touch(out);
             }
@@ -281,6 +303,9 @@ impl Model {
             Event::TypeComment(text) => self.type_comment(text, out),
             Event::SendComment => self.send_comment(out),
             Event::CloseComment => self.put_away(),
+            Event::Reply(thread) => self.reply(thread, out),
+            Event::ToggleThread(thread) => self.toggle_thread(thread),
+            Event::Watched(is_seen) => self.watched(is_seen, out),
             Event::Shell(reply) => self.answer(*reply, out),
         }
         if std::mem::take(&mut self.stale) {
@@ -318,6 +343,8 @@ impl Model {
             Reply::Versions { draft, look, at, answer } => self.versions(draft, look, at, &answer, out),
             Reply::Spot { draft, look, result } => self.spotted(draft, look, result, out),
             Reply::Commented { draft, answer } => self.commented(draft, &answer, out),
+            Reply::Threads { round, page, answer } => self.threads_came(round, page, &answer, out),
+            Reply::Seats { doc, threads, seats } => self.seats(doc, threads, seats, out),
             Reply::Changed => self.list(out),
             Reply::Slept(Nap::Save) => {
                 self.nap = false;
@@ -327,6 +354,7 @@ impl Model {
                 self.listing_now = false;
                 self.list(out);
             }
+            Reply::Slept(Nap::Threads(round)) => self.time_for_threads(round, out),
             _ => {}
         }
     }
@@ -336,7 +364,7 @@ impl Model {
     fn open_folder(&mut self, path: String, range: Option<Range>, out: &mut Out) {
         self.save(out);
         self.count += 1;
-        *self = Model { phase: Phase::Opening, path: path.clone(), asked: range, serial: self.count, count: self.count, reveal: self.reveal, nap: self.nap, hub: std::mem::take(&mut self.hub), ..Model::default() };
+        *self = Model { phase: Phase::Opening, path: path.clone(), asked: range, serial: self.count, count: self.count, reveal: self.reveal, nap: self.nap, hub: std::mem::take(&mut self.hub), threads: self.threads.of_another_folder(), ..Model::default() };
         let serial = self.serial;
         out.git(GitOp::Open { path }, move |o| match o {
             GitOutput::Opened(result) => Some(Reply::Opened { serial, result }),
@@ -355,6 +383,7 @@ impl Model {
             d.id = self.count;
         }
         out.watch(WatchOp);
+        self.ask_threads(out);
         self.propose(out);
     }
 
@@ -413,6 +442,7 @@ impl Model {
             last_saved: old.last_saved,
             nap: old.nap,
             hub: old.hub,
+            threads: old.threads,
             ..Model::default()
         };
         self.propose(out);
@@ -523,20 +553,24 @@ impl Model {
             match kept {
                 Some(r) => {
                     self.read = r.read;
+                    self.said = r.said;
                     self.again = r.again.into_iter().collect();
                     self.places = r.places;
                     self.closed = r.closed;
+                    self.whole = r.whole;
                     (self.all, self.show_read, self.fold) = (r.all, r.show_read, r.fold);
                     self.open = None;
                     if let Some(path) = r.open.filter(|_| self.phase == Phase::Review) {
-                        self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), want: Want::Left, going: false });
+                        self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), shown: BTreeSet::new(), want: Want::Left, going: false });
                     }
                 }
                 None => {
                     self.read.clear();
+                    self.said.clear();
                     self.again.clear();
                     self.places.clear();
                     self.closed.clear();
+                    self.whole.clear();
                     self.open = None;
                 }
             }
@@ -557,6 +591,7 @@ impl Model {
         self.files = files;
         self.weight = self.files.values().filter_map(|f| f.doc.as_ref()).map(|d| d.weight()).sum();
         self.stale = true;
+        self.see_answers(out);
         match self.open.as_ref().map(|o| o.path.clone()) {
             Some(path) if self.exists(&path) => self.fetch(&path, out),
             // A file that was new and is gone again has nothing to show.
@@ -646,6 +681,7 @@ impl Model {
                 self.replace(loaded.doc, file.before, loaded.map);
                 self.keep_closed(out);
             }
+            self.seek_threads(out);
         }
         self.pump(out);
     }
@@ -667,6 +703,7 @@ impl Model {
         }
         let map = map.filter(|_| before.is_some_and(|b| b.id == was.id)).unwrap_or_else(|| map_lines(&was.new.text, &doc.new.text));
         comments::follow(&mut self.saved.drafts, &open.path, &was, &doc, &map);
+        self.threads.follow(&was, &doc, &map);
         let follow = |i: u32| was.hunks.get(i as usize).and_then(|h| follow(h, &map, &doc));
         let current = open.current.and_then(|i| follow(i).or_else(|| (!doc.hunks.is_empty()).then(|| i.min(doc.hunks.len() as u32 - 1))));
         open.current = current.or_else(|| (!doc.hunks.is_empty()).then_some(0));
@@ -712,6 +749,7 @@ impl Model {
             (None, None) => Target::Top,
         };
         self.reveal = Reveal { serial: self.reveal.serial + 1, target };
+        self.show_old_threads();
     }
 
     // ----- walking ------------------------------------------------------------------
@@ -741,18 +779,19 @@ impl Model {
         let change = self.change(&path);
         let doc = change.and_then(|_| self.files.get(&path)?.doc.clone());
         let arrived = doc.is_some();
-        self.open = Some(Open { path: path.clone(), doc, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), want, going: false });
+        self.open = Some(Open { path: path.clone(), doc, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), shown: BTreeSet::new(), want, going: false });
         if arrived {
             self.arrive();
             self.keep_closed(out);
         }
         self.fetch(&path, out);
+        self.seek_threads(out);
         self.stale = true;
         self.touch(out);
     }
 
     /// The open file and its document.
-    fn opened(&mut self) -> Option<(&mut Open, Arc<Doc>)> {
+    pub(crate) fn opened(&mut self) -> Option<(&mut Open, Arc<Doc>)> {
         let open = self.open.as_mut()?;
         let doc = open.doc.clone()?;
         Some((open, doc))
@@ -909,6 +948,10 @@ impl Model {
         } else {
             self.read.remove(path);
         }
+        match self.last_said(path) {
+            Some(note) => self.said.insert(path.into(), note),
+            None => self.said.remove(path),
+        };
         self.again.remove(path);
         self.stale = true;
     }
@@ -1048,10 +1091,12 @@ impl Model {
             branch: repo.branch.clone(),
             range: range.clone(),
             read: self.read.clone(),
+            said: self.said.iter().filter(|(p, _)| self.read.contains_key(*p)).map(|(p, n)| (p.clone(), *n)).collect(),
             again: self.again.iter().cloned().collect(),
             open: self.open.as_ref().map(|o| o.path.to_string()),
             places: self.places.iter().filter(|(p, _)| known(p)).map(|(p, at)| (p.clone(), *at)).collect(),
             closed: self.closed.iter().filter(|(p, _)| known(p)).map(|(p, c)| (p.clone(), c.clone())).collect(),
+            whole: self.whole.iter().filter(|p| known(p)).cloned().collect(),
             all: self.all,
             show_read: self.show_read,
             fold: self.fold,
@@ -1072,6 +1117,8 @@ impl Model {
         };
         let tree: &Tree = &listing.tree;
         let open = self.open.as_ref().map(|o| &*o.path);
+        let waiting = self.waiting();
+        let written: BTreeSet<&str> = self.saved.drafts.iter().filter(|d| !d.text.trim().is_empty()).map(|d| &*d.path).collect();
         let rows = tree.rows(self.all, open, &self.folders, |n| self.is_hidden(&n.path)).into_iter().map(|r| {
             let n = &tree.nodes[r.node as usize];
             let change = n.change.and_then(|c| listing.changes.get(c as usize));
@@ -1089,6 +1136,8 @@ impl Model {
                 read: self.read.contains_key(&*n.path),
                 again: self.again.contains(&*n.path),
                 picked: open == Some(&*n.path),
+                threads: waiting.get(&n.path).copied().unwrap_or(0),
+                written: written.contains(&*n.path),
             }
         });
         self.rows = Arc::new(rows.collect());

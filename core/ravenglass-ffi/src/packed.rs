@@ -13,17 +13,17 @@ fn put(out: &mut Vec<u8>, numbers: &[u32]) {
 /// The number of rows; for each: where its path is in the text at the end
 /// (start, length in bytes), the length of the name (the path's end), depth,
 /// added, removed, flags (1 folder, 2 open, 4 changed, 8 read, 16 again,
-/// 32 picked) with the status from bit 8 (0 none, 1 added, 2 modified,
-/// 3 deleted, 4 renamed); then the text, UTF-8.
+/// 32 picked, 64 a comment isn't sent) with the status from bit 8 (0 none,
+/// 1 added, 2 modified, 3 deleted, 4 renamed), threads; then the text, UTF-8.
 pub fn rows(rows: &[TreeRow]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + rows.len() * 28 + rows.iter().map(|r| r.path.len()).sum::<usize>());
+    let mut out = Vec::with_capacity(4 + rows.len() * 32 + rows.iter().map(|r| r.path.len()).sum::<usize>());
     put(&mut out, &[rows.len() as u32]);
     let mut at = 0;
     for r in rows {
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
         let status = r.status.map_or(0, |s| s as u32 + 1);
-        let flags = flag(r.folder, 1) | flag(r.open, 2) | flag(r.changed, 4) | flag(r.read, 8) | flag(r.again, 16) | flag(r.picked, 32) | status << 8;
-        put(&mut out, &[at, r.path.len() as u32, r.name.len() as u32, r.depth.into(), r.added, r.removed, flags]);
+        let flags = flag(r.folder, 1) | flag(r.open, 2) | flag(r.changed, 4) | flag(r.read, 8) | flag(r.again, 16) | flag(r.picked, 32) | flag(r.written, 64) | status << 8;
+        put(&mut out, &[at, r.path.len() as u32, r.name.len() as u32, r.depth.into(), r.added, r.removed, flags, r.threads]);
         at += r.path.len() as u32;
     }
     for r in rows {

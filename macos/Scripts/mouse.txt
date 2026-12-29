@@ -70,6 +70,15 @@ buttons
 expect sidebar false
 press Show or hide the list
 expect sidebar true
+# In a small window some lines are too long for it.
+size 640 440
+press Don’t wrap long lines
+expect wraps false
+buttons
+press Wrap long lines
+expect wraps true
+size 1180 780
+wait
 # From what to what, by the words over the list, in two steps.
 click 60 70
 wait

@@ -1,0 +1,165 @@
+# What is written at GitLab on the lines of a merge request, and answers to it.
+# The server is Scripts/gitlab.py.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key return
+window 2
+until stage review
+light light
+# The list says where something is written.
+until bubbles Invoice.swift 1
+do nextFile:
+wait
+expect path Sources/Billing/Invoice.swift
+# One is resolved, and its line was written anew since: it is folded, in a row.
+expect thread-says Carl Lind After the tax, I think: a card is money, not a discount. 2 comments · resolved; Carl Lind 5 hr ago|Can an order be paid with the same card twice? GiftCard has no identity here, so nobody would notice.|Bea Moss 2 hr ago|Not yet. What about this:||Proposed instead:| private(set) var cards: [GiftCard] = []||and a method that looks at the codes, as in https://example.com/shop/payments
+buttons
+shot threads
+# A link leads to the browser, and the keys are the program's still.
+click 700 434
+wait
+expect link https://example.com/shop/payments
+click 400 296 2
+wait
+expect chosen order
+key r
+wait
+expect read 1
+key r
+wait
+expect read 0
+hold
+press Unfold the thread
+held line 0
+held line 6
+buttons
+shot threads-both
+press Fold the thread
+held code
+# An answer is written under its thread, and stays there when it is sent.
+press Reply
+expect comment-at 7
+expect hint Reply as ann
+expect writing true
+held line 7
+buttons
+type By its code|then?
+wait
+expect bubbles Invoice.swift 1 written
+light dark
+shot thread-reply
+light light
+key esc
+wait
+expect writing false
+expect comment-at
+expect bubbles Invoice.swift 1 written
+press Finish the Reply
+expect comment By its code|then?
+press Send
+until comment-at
+wait
+held line 0
+held line 7
+expect drafts
+run grep -q '^42 answer "By its code|then?"' ../../comments
+expect bubbles Invoice.swift 1
+do comment:
+wait
+expect hint Comment on line 8 as ann
+key esc
+wait
+# Somebody else answers in a file that was read: it is back in the list.
+do toggleRead:
+do previousFile:
+wait
+expect path Sources/Billing/GiftCard.swift
+expect files Sources/Billing/GiftCard.swift
+run echo 'Yes, by its code' > ../../answer
+front
+until files Sources/Billing/GiftCard.swift Sources/Billing/Invoice.swift
+do nextFile:
+wait
+expect path Sources/Billing/Invoice.swift
+# More comes while something below it is read: it isn't pushed away.
+roll 700 400 30 20
+wait
+hold
+run echo 'Or by the shop' > ../../answer
+front
+expect bubbles Invoice.swift 1
+held code
+key home
+wait
+# While it is read, more comes, and the thread is gone at last: what is under
+# the eyes stays.
+hold
+run echo 'And by its owner' > ../../answer
+front
+held line 7
+shot threads-more
+run touch ../../deleted
+front
+held line 0
+held line 7
+expect bubbles
+expect threads 6 resolved folded Carl Lind: After the tax, I think: a card is money, not a discount. / Bea Moss: Right, done
+# A comment that was taken without a word is found among the threads.
+do previousFile:
+wait
+click 304 137
+wait
+type Why not var?
+wait
+run touch ../../silent
+hold
+key cmd+return
+until comment-at
+wait
+expect threads 4 Ann Lee: Why not var?
+expect drafts
+held line 0
+held line 4
+# Folded code says that there is a thread in it.
+point 322 117
+click 322 117
+wait
+expect closed 3
+expect threads 4 Ann Lee: Why not var?
+expect thread-says
+shot threads-folded
+click 322 117
+wait
+expect thread-says Ann Lee just now|Why not var?
+# Whole lines go sideways under it, and a narrow window makes it narrow.
+size 640 440
+do toggleWrap:
+wait
+buttons
+hold
+aside 500 300 40 5
+wait
+expect aside 118
+light dark
+shot threads-narrow
+do toggleWrap:
+wait
+held line 4
+press Fold the thread
+expect thread-says Ann Lee Why not var?
+press Unfold the thread
+# The next time it is all there again.
+size 1180 780
+again
+until bubbles GiftCard.swift 1
+expect thread-says Ann Lee just now|Why not var?

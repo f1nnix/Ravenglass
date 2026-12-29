@@ -11,6 +11,7 @@
 //! * [`points`]: from what to what: the two lists to choose from;
 //! * [`hub`], [`requests`]: merge requests: the list, and getting one here;
 //! * [`comments`]: writing on a line of a merge request, and sending it;
+//! * [`threads`]: what is written there already, and where it is here;
 //! * [`saved`]: what is kept until the next time;
 //! * [`fuzzy`]: finding by a few letters.
 
@@ -22,6 +23,7 @@ pub mod ops;
 pub mod points;
 pub mod requests;
 pub mod saved;
+pub mod threads;
 pub mod tree;
 pub mod view;
 
@@ -37,8 +39,9 @@ pub use model::{Model, PaletteKind, Phase, Reveal, Seen, Target, Toast};
 pub use ops::*;
 pub use points::{PointKind, PointRow};
 pub use requests::{Account, Remote, Request, RequestRow, Why};
+pub use threads::{Note, Thread};
 pub use tree::{Row, Tree};
-pub use view::{CommentView, OpenView, PaletteRow, PaletteView, TreeRow, ViewModel};
+pub use view::{CommentView, OpenView, PaletteRow, PaletteView, ThreadView, TreeRow, ViewModel};
 
 pub use ravenglass_text;
 
@@ -83,6 +86,8 @@ pub enum Event {
     ToggleOldAll,
     /// Only what changed, or whole files.
     SetFold(bool),
+    /// Break the long lines of the open file, or leave them whole.
+    SetWrap(bool),
     /// Show the lines folded before change `n`.
     OpenGap(u32),
     /// Fold the block that begins at `line`, or unfold it (`None`: the one
@@ -113,6 +118,12 @@ pub enum Event {
     GetLatest,
     /// A comment on a line of the open file; `old`: of its old text.
     Comment { old: bool, line: u32 },
+    /// An answer in a thread of the open file.
+    Reply(String),
+    /// Fold a thread, or unfold it.
+    ToggleThread(String),
+    /// The window can be seen, or it can't.
+    Watched(bool),
     /// What is in its box now.
     TypeComment(String),
     SendComment,
@@ -156,6 +167,10 @@ pub enum Reply {
     Versions { draft: u64, look: u64, at: Where, answer: WebAnswer },
     Spot { draft: u64, look: u64, result: Result<Spot, SpotError> },
     Commented { draft: u64, answer: WebAnswer },
+    /// A page of the threads of the merge request, and where they are in a
+    /// document.
+    Threads { round: u64, page: u32, answer: WebAnswer },
+    Seats { doc: u64, threads: Vec<(String, Spot)>, seats: Vec<Seat> },
     Changed,
     Slept(Nap),
 }
@@ -165,6 +180,7 @@ pub enum Reply {
 pub enum Nap {
     Save,
     List,
+    Threads(u64),
 }
 
 #[derive(Default)]

@@ -4,11 +4,15 @@
 //! changes of its own, or an older version. So the line is found in the
 //! text of the version that is here, and numbered by git's own comparison,
 //! the one GitLab has too: it takes a line only by the numbers it knows.
+//!
+//! A thread goes the other way: from the line of its version to the text that
+//! is on the screen.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use ravenglass_app::{Blob, Source, Spot, SpotError, Version, Where};
-use ravenglass_text::{GONE, Text, map_lines};
+use ravenglass_app::{Blob, Seat, Source, Spot, SpotError, Version, Where};
+use ravenglass_text::{Doc, GONE, Text, map_lines};
 
 use crate::git::{Answer, Failed, Git};
 
@@ -50,6 +54,48 @@ impl Git {
         Ok(Spot { version: version.clone(), old_path: old_path.into(), new_path: change.path.to_string(), old_line: old_line.map(|l| l + 1), new_line: new_line.map(|l| l + 1) })
     }
 
+    /// The lines of `doc` that these lines of the request are now.
+    pub fn seats(&self, doc: &Doc, spots: &[Spot]) -> Vec<Seat> {
+        // Many threads are of one version.
+        let mut maps: HashMap<(bool, &str, &str), Option<Vec<u32>>> = HashMap::new();
+        spots.iter().map(|s| self.seat(doc, s, &mut maps)).collect()
+    }
+
+    fn seat<'a>(&self, doc: &Doc, s: &'a Spot, maps: &mut HashMap<(bool, &'a str, &'a str), Option<Vec<u32>>>) -> Seat {
+        let (is_old, line) = match (s.new_line, s.old_line) {
+            (Some(l), _) => (false, l - 1),
+            (None, Some(l)) => (true, l - 1),
+            (None, None) => return Seat { old: doc.new.text.is_empty(), line: 0, moved: false },
+        };
+        let shown = if is_old { &doc.old.text } else { &doc.new.text };
+        if shown.is_empty() {
+            // The file was deleted since, or is a new one here.
+            let other = if is_old { &doc.new.text } else { &doc.old.text };
+            return Seat { old: !is_old, line: line.min((other.len() as u32).saturating_sub(1)), moved: true };
+        }
+        let (commit, path) = if is_old { (&*s.version.base, &*s.old_path) } else { (&*s.version.head, &*s.new_path) };
+        let map = maps.entry((is_old, commit, path)).or_insert_with(|| self.text_at(commit, path).map(|t| map_lines(&t, shown)));
+        let last = shown.len() as u32 - 1;
+        let (line, moved) = match map.as_ref().filter(|m| (line as usize) < m.len()) {
+            Some(m) => land(m, line, last),
+            // That version isn't here: the number is all that is known.
+            None => (line.min(last), true),
+        };
+        // An old line that is still there is one of the new text.
+        match is_old.then(|| across(line, doc.hunks.iter().map(|h| (&h.old, &h.new)))).flatten() {
+            Some(new) => Seat { old: false, line: new, moved },
+            None => Seat { old: is_old, line, moved },
+        }
+    }
+
+    fn text_at(&self, commit: &str, path: &str) -> Option<Text> {
+        // The names go to git one in a line.
+        if path.contains('\n') {
+            return None;
+        }
+        Text::read(&self.blobs.read(self, &format!("{commit}:{path}")).ok()?)
+    }
+
     fn text_of(&self, blob: &Option<Blob>) -> Result<Text, SpotError> {
         let Some(Blob { source: Source::Object(id), .. }) = blob else { return Ok(Text::default()) };
         Text::read(&self.blobs.read(self, id)?).ok_or(SpotError::NotThere)
@@ -78,6 +124,21 @@ fn hunk(line: &str) -> Option<Hunk> {
     Some((range(old)?, range(rest.split_once(" @@")?.0)?))
 }
 
+/// Where a line is now; if it isn't there, the one that is in its place, or
+/// the one above it.
+fn land(map: &[u32], line: u32, last: u32) -> (u32, bool) {
+    let at = line as usize;
+    if map[at] != GONE {
+        return (map[at], false);
+    }
+    let above = (0..at).rev().find(|l| map[*l] != GONE);
+    let below = map[at..].iter().copied().find(|l| *l != GONE).unwrap_or(last + 1);
+    // Between the two something else may be written.
+    let (from, away) = above.map_or((0, at), |a| (map[a] + 1, at - a - 1));
+    let line = if from < below { (from + away as u32).min(below - 1) } else { from.saturating_sub(1) };
+    (line.min(last), true)
+}
+
 /// The same line in the other text, `None` if it isn't in that one.
 fn across<'a>(line: u32, hunks: impl Iterator<Item = (&'a Range<u32>, &'a Range<u32>)>) -> Option<u32> {
     let mut shift = 0;
@@ -96,6 +157,18 @@ fn across<'a>(line: u32, hunks: impl Iterator<Item = (&'a Range<u32>, &'a Range<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_was_rewritten_is_the_one_in_its_place() {
+        // 0 1 [2 3] 4 → 0 1 [x] 4; then the two are only gone.
+        let map = [0, 1, GONE, GONE, 3];
+        assert_eq!([0, 1, 2, 3, 4].map(|l| land(&map, l, 3)), [(0, false), (1, false), (2, true), (2, true), (3, false)]);
+        let map = [0, 1, GONE, GONE, 2];
+        assert_eq!([2, 3].map(|l| land(&map, l, 2)), [(1, true), (1, true)]);
+        // All of it is new; and its beginning went.
+        assert_eq!([0, 1, 2].map(|l| land(&[GONE; 3], l, 1)), [(0, true), (1, true), (1, true)]);
+        assert_eq!(land(&[GONE, 0], 0, 0), (0, true));
+    }
 
     #[test]
     fn a_line_is_numbered_on_both_sides() {

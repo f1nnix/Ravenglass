@@ -113,6 +113,58 @@
         }
       }
     },
+    "%lld comments": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld comment"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld comments"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld комментария"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld комментариев"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld комментарий"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld комментария"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld commits since then": {
       "localizations": {
         "en": {
@@ -289,6 +341,58 @@
         }
       }
     },
+    "%lld threads": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld thread"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld threads"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ветки"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld веток"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ветка"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ветки"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld unchanged lines": {
       "localizations": {
         "en": {
@@ -337,6 +441,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "A comment isn’t sent": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть неотправленный комментарий"
           }
         }
       }
@@ -441,16 +555,6 @@
         }
       }
     },
-    "Changed since you read it": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Изменился после того, как вы его прочитали"
-          }
-        }
-      }
-    },
     "Choose Its Folder…": {
       "localizations": {
         "ru": {
@@ -551,6 +655,16 @@
         }
       }
     },
+    "Comments from GitLab can’t be loaded now": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарии из GitLab сейчас не загрузить"
+          }
+        }
+      }
+    },
     "Contrast": {
       "localizations": {
         "ru": {
@@ -617,6 +731,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Есть ли на этом Mac копия %@? Запрос на слияние получит свою папку рядом с ней."
+          }
+        }
+      }
+    },
+    "Don’t Wrap Long Lines": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не переносить длинные строки"
+          }
+        }
+      }
+    },
+    "Don’t wrap long lines": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не переносить длинные строки"
           }
         }
       }
@@ -771,6 +905,16 @@
         }
       }
     },
+    "Finish the Reply": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закончить ответ"
+          }
+        }
+      }
+    },
     "Fold or Unfold All Blocks": {
       "localizations": {
         "ru": {
@@ -797,6 +941,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Свернуть блок"
+          }
+        }
+      }
+    },
+    "Fold the thread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть ветку"
           }
         }
       }
@@ -1193,6 +1347,16 @@
         }
       }
     },
+    "New since you read it": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть новое с тех пор, как вы прочитали"
+          }
+        }
+      }
+    },
     "Night": {
       "localizations": {
         "ru": {
@@ -1373,6 +1537,16 @@
         }
       }
     },
+    "Proposed instead:": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предлагается вместо этого:"
+          }
+        }
+      }
+    },
     "Quit Ravenglass": {
       "localizations": {
         "ru": {
@@ -1409,6 +1583,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Повторить"
+          }
+        }
+      }
+    },
+    "Reply": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответить"
+          }
+        }
+      }
+    },
+    "Reply as %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ от имени %@"
           }
         }
       }
@@ -2107,12 +2301,32 @@
         }
       }
     },
+    "This thread was deleted at GitLab": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эту ветку удалили в GitLab"
+          }
+        }
+      }
+    },
     "This token can’t read merge requests: it needs the scope api or read_api": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Этот токен не даёт читать запросы на слияние: ему нужно право api или read_api"
+          }
+        }
+      }
+    },
+    "Thread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ветка"
           }
         }
       }
@@ -2153,6 +2367,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Развернуть блок"
+          }
+        }
+      }
+    },
+    "Unfold the thread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Развернуть ветку"
           }
         }
       }
@@ -2207,6 +2431,26 @@
         }
       }
     },
+    "Wrap Long Lines": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переносить длинные строки"
+          }
+        }
+      }
+    },
+    "Wrap long lines": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переносить длинные строки"
+          }
+        }
+      }
+    },
     "You are signed out of %@": {
       "localizations": {
         "ru": {
@@ -2233,6 +2477,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Изменить масштаб"
+          }
+        }
+      }
+    },
+    "about the whole file": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "обо всём файле"
           }
         }
       }
@@ -2337,6 +2591,16 @@
         }
       }
     },
+    "just now": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "только что"
+          }
+        }
+      }
+    },
     "no branch": {
       "localizations": {
         "ru": {
@@ -2373,6 +2637,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "изменились только права"
+          }
+        }
+      }
+    },
+    "resolved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "решено"
           }
         }
       }
@@ -2507,6 +2781,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "последний коммит"
+          }
+        }
+      }
+    },
+    "the line has changed since": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "строка с тех пор изменилась"
           }
         }
       }

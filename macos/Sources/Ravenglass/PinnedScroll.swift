@@ -1,7 +1,8 @@
 // A scroll view whose content may change while a line of it stays where it
 // is on the screen. If there is no content for the place above that line, or
 // below, empty room is left there; it is gone as soon as it is scrolled out
-// of sight, and never grows.
+// of sight, and never grows. A content wider than the view goes sideways
+// under what draws it: `content` itself stays at the left edge.
 
 import AppKit
 import QuartzCore
@@ -13,6 +14,8 @@ final class PinnedScroll: NSScrollView {
     private(set) var height: CGFloat = 0
     /// The empty room above the content.
     private(set) var above: CGFloat = 0
+    /// The width of the content, if it may be wider than the view.
+    var wide: CGFloat = 0
     /// Free room below the last line, always there.
     var tail: CGFloat = 0
     /// The visible part moved: by the user or by a glide.
@@ -27,6 +30,8 @@ final class PinnedScroll: NSScrollView {
     private var isPlacing = false
     private var isLive = false
     private var spring: Spring?
+    private var sideways: Spring?
+    private var top: CGFloat = 0
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
 
@@ -42,13 +47,18 @@ final class PinnedScroll: NSScrollView {
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func updateLayer() {}
-        override func mouseDown(with e: NSEvent) { events?.down(e, at: convert(e.locationInWindow, from: nil)) }
-        override func mouseDragged(with e: NSEvent) { events?.dragged(e, at: convert(e.locationInWindow, from: nil)) }
-        override func mouseUp(with e: NSEvent) { events?.up(e, at: convert(e.locationInWindow, from: nil)) }
-        override func mouseMoved(with e: NSEvent) { events?.moved(at: convert(e.locationInWindow, from: nil)) }
-        override func mouseEntered(with e: NSEvent) { events?.moved(at: convert(e.locationInWindow, from: nil)) }
+        /// From the left edge of what is seen, and from the top of the page.
+        func place(_ inWindow: NSPoint) -> NSPoint {
+            let p = convert(inWindow, from: nil)
+            return NSPoint(x: p.x - (superview?.bounds.minX ?? 0), y: p.y)
+        }
+        override func mouseDown(with e: NSEvent) { events?.down(e, at: place(e.locationInWindow)) }
+        override func mouseDragged(with e: NSEvent) { events?.dragged(e, at: place(e.locationInWindow)) }
+        override func mouseUp(with e: NSEvent) { events?.up(e, at: place(e.locationInWindow)) }
+        override func mouseMoved(with e: NSEvent) { events?.moved(at: place(e.locationInWindow)) }
+        override func mouseEntered(with e: NSEvent) { events?.moved(at: place(e.locationInWindow)) }
         override func mouseExited(with e: NSEvent) { events?.moved(at: nil) }
-        override func menu(for e: NSEvent) -> NSMenu? { events?.menu(at: convert(e.locationInWindow, from: nil)) }
+        override func menu(for e: NSEvent) -> NSMenu? { events?.menu(at: place(e.locationInWindow)) }
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             trackingAreas.forEach(removeTrackingArea)
@@ -90,29 +100,36 @@ final class PinnedScroll: NSScrollView {
     var view: CGFloat { contentView.bounds.height }
     /// The farthest it goes by hand.
     var limit: CGFloat { max(0, height + tail - view) }
-    var isGliding: Bool { spring != nil }
+    var isGliding: Bool { spring != nil || sideways != nil }
+    /// How much of the content is hidden at the left.
+    var aside: CGFloat { contentView.bounds.minX }
+    var settledAside: CGFloat { sideways?.target ?? aside }
+    private var asideLimit: CGFloat { max(0, wide - contentView.bounds.width) }
 
     /// Takes a content of another height and puts `offset` at the top,
     /// whatever room that takes.
-    func place(height: CGFloat, offset: CGFloat) {
-        stop()
+    func place(height: CGFloat, offset: CGFloat, aside: CGFloat? = nil) {
+        spring = nil
+        if sideways == nil || aside != nil { stop() }
         self.height = height
-        put(offset)
+        put(offset, aside)
     }
 
-    private func put(_ wanted: CGFloat) {
+    private func put(_ wanted: CGFloat, _ side: CGFloat? = nil) {
         let scale = window?.backingScaleFactor ?? 2
         let y = (wanted * scale).rounded() / scale
         isPlacing = true
         Motion.still {
             above = max(0, -y)
-            let top = y + above, need = max(above + height + tail, top + view), width = contentView.bounds.width
+            let top = y + above, need = max(above + height + tail, top + view), width = max(contentView.bounds.width, wide)
+            let x = min(max(((side ?? aside) * scale).rounded() / scale, 0), asideLimit)
             // Never too short on the way, or the system scrolls by itself.
-            page.setFrameSize(NSSize(width: width, height: max(need, page.frame.height)))
-            content.position.y = above
+            page.setFrameSize(NSSize(width: max(width, page.frame.width), height: max(need, page.frame.height)))
+            contentView.setBoundsOrigin(NSPoint(x: x, y: top))
+            content.position = CGPoint(x: x, y: above)
             onPut?()
-            contentView.setBoundsOrigin(NSPoint(x: 0, y: top))
             page.setFrameSize(NSSize(width: width, height: need))
+            self.top = top
             reflectScrolledClipView(contentView)
         }
         isPlacing = false
@@ -121,40 +138,61 @@ final class PinnedScroll: NSScrollView {
     /// Scrolls there with the spring.
     func glide(to wanted: CGFloat) {
         let to = min(max(wanted, min(0, offset)), max(limit, offset))
-        guard Motion.isOn, window != nil else {
-            stop()
-            put(to)
-            onScroll?()
-            onSettle?()
-            return
-        }
-        if spring != nil {
-            spring?.target = to
-        } else {
-            spring = Spring(value: offset, target: to)
+        guard begin() else { return arrive(to, nil) }
+        spring = Self.turned(spring, from: offset, to: to, view)
+    }
+
+    /// The same to the side.
+    func glide(aside wanted: CGFloat) {
+        let to = min(max(wanted, 0), asideLimit)
+        guard to != settledAside else { return }
+        guard begin() else { return arrive(offset, to) }
+        sideways = Self.turned(sideways, from: aside, to: to, contentView.bounds.width)
+    }
+
+    private static func turned(_ old: Spring?, from: CGFloat, to: CGFloat, _ view: CGFloat) -> Spring {
+        var s = old ?? Spring(value: from, target: to)
+        s.target = to
+        // More than two screens can't be followed: only the end of the way is shown.
+        if abs(s.value - to) > 2 * view { s.begin(at: to + (s.value > to ? 2 : -2) * view) }
+        return s
+    }
+
+    /// Without motion it is there at once.
+    private func arrive(_ to: CGFloat, _ side: CGFloat?) {
+        stop()
+        put(to, side)
+        onScroll?()
+        onSettle?()
+    }
+
+    private func begin() -> Bool {
+        guard Motion.isOn, window != nil else { return false }
+        if link == nil {
             last = CACurrentMediaTime()
             let l = displayLink(target: self, selector: #selector(tick))
             l.add(to: .main, forMode: .common)
             link = l
         }
-        // More than two screens can't be followed: only the end of the way is shown.
-        if let s = spring, abs(s.value - to) > 2 * view { spring?.begin(at: to + (s.value > to ? 2 : -2) * view) }
+        return true
     }
 
     @objc private func tick(_ l: CADisplayLink) {
-        guard var s = spring else { stop(); return }
-        let now = l.targetTimestamp
-        s.step(CGFloat(min(max(now - last, 0.001), 0.05)))
+        let now = l.targetTimestamp, time = CGFloat(min(max(now - last, 0.001), 0.05))
         last = now
-        spring = s
-        put(s.isDone ? s.target : s.value)
-        if s.isDone { stop() }
+        spring?.step(time)
+        sideways?.step(time)
+        put(spring.map { $0.isDone ? $0.target : $0.value } ?? offset, sideways.map { $0.isDone ? $0.target : $0.value })
+        if spring?.isDone == true { spring = nil }
+        if sideways?.isDone == true { sideways = nil }
+        let isThere = !isGliding
+        if isThere { stop() }
         onScroll?()
-        if s.isDone { onSettle?() }
+        if isThere { onSettle?() }
     }
 
     func stop() {
-        spring = nil
+        (spring, sideways) = (nil, nil)
         link?.invalidate()
         link = nil
     }
@@ -162,8 +200,13 @@ final class PinnedScroll: NSScrollView {
     @objc private func moved() {
         guard !isPlacing else { return }
         stop()
+        // To the side it is the same place in the text.
+        let isAside = contentView.bounds.minY == top
+        top = contentView.bounds.minY
         if !isLive { tidy() }
-        onHand?()
+        Motion.still { content.position.x = aside }
+        onPut?()
+        if !isAside { onHand?() }
         onScroll?()
     }
 

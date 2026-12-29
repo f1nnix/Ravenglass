@@ -31,7 +31,10 @@ pub struct Review {
     /// Files that were read, and the content that was (`content_hash`).
     #[serde(default)]
     pub read: BTreeMap<String, u64>,
-    /// Files that changed after they were read.
+    /// The last note in the threads of each file that was read, by then.
+    #[serde(default)]
+    pub said: BTreeMap<String, u64>,
+    /// Files that changed after they were read, or where somebody answered.
     #[serde(default)]
     pub again: Vec<String>,
     #[serde(default)]
@@ -40,6 +43,9 @@ pub struct Review {
     pub places: BTreeMap<String, Place>,
     #[serde(default)]
     pub closed: BTreeMap<String, Closed>,
+    /// Files whose long lines aren't broken.
+    #[serde(default)]
+    pub whole: BTreeSet<String>,
     #[serde(default)]
     pub all: bool,
     /// Files that were read are in the list too.
@@ -51,7 +57,7 @@ pub struct Review {
 
 impl Review {
     pub fn new(branch: Option<String>, range: Range) -> Review {
-        Review { branch, range, read: BTreeMap::new(), again: Vec::new(), open: None, places: BTreeMap::new(), closed: BTreeMap::new(), all: false, show_read: false, fold: false }
+        Review { branch, range, read: BTreeMap::new(), said: BTreeMap::new(), again: Vec::new(), open: None, places: BTreeMap::new(), closed: BTreeMap::new(), whole: BTreeSet::new(), all: false, show_read: false, fold: false }
     }
 }
 

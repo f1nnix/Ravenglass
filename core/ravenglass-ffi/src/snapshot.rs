@@ -84,6 +84,8 @@ pub struct OpenItem {
     pub gaps: Vec<u32>,
     /// First lines of the blocks that are folded.
     pub closed: Vec<u32>,
+    /// Its long lines are broken to fit the window.
+    pub wraps: bool,
     pub added: u32,
     pub removed: u32,
     pub read: bool,
@@ -94,6 +96,34 @@ pub struct OpenItem {
     /// Lines with a comment that isn't sent.
     pub drafts: Vec<LineItem>,
     pub comment: Option<CommentItem>,
+    /// What is written at GitLab, from the first line to the last.
+    pub threads: Vec<ThreadItem>,
+}
+
+/// A thread under a line.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct ThreadItem {
+    pub id: String,
+    pub at: LineItem,
+    /// Its own line isn't there any more: this is the closest one.
+    pub has_moved: bool,
+    /// It is about the whole file.
+    pub is_of_file: bool,
+    pub is_resolved: bool,
+    pub is_unfolded: bool,
+    /// An answer was begun, and isn't sent.
+    pub has_draft: bool,
+    /// At least one.
+    pub notes: Vec<NoteItem>,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct NoteItem {
+    pub id: u64,
+    pub author: String,
+    pub time: i64,
+    /// As it was typed: Markdown.
+    pub text: String,
 }
 
 /// A line of the open file; `old`: of its old text.
@@ -110,6 +140,8 @@ pub struct CommentItem {
     pub id: u64,
     pub at: LineItem,
     pub text: String,
+    /// The thread it answers in.
+    pub reply: Option<String>,
     /// In whose name.
     pub user: String,
     pub is_sending: bool,
@@ -128,6 +160,7 @@ pub enum CommentTrouble {
     /// It was, and there was no answer.
     Unsure { address: String, message: String },
     NoRequest,
+    NoThread,
     NoVersion,
     NotThere,
     /// What GitLab or git said.
@@ -216,6 +249,8 @@ pub enum ToastKind {
     Refused { trouble: Trouble },
     Commented,
     NotSent,
+    /// The threads can't be got.
+    NoThreads { trouble: CommentTrouble },
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -306,21 +341,43 @@ impl From<&app::HubTrouble> for HubTrouble {
     }
 }
 
-impl From<&app::CommentView> for CommentItem {
-    fn from(c: &app::CommentView) -> CommentItem {
+impl From<&app::CommentTrouble> for CommentTrouble {
+    fn from(t: &app::CommentTrouble) -> CommentTrouble {
         use app::CommentTrouble as T;
-        let trouble = c.trouble.clone().map(|t| match t {
+        match t.clone() {
             T::NoAccount { address } => CommentTrouble::NoAccount { address },
             T::Denied { address } => CommentTrouble::Denied { address },
             T::ReadOnly { address } => CommentTrouble::ReadOnly { address },
             T::Unreachable { address, why } => CommentTrouble::Unreachable { address, message: why },
             T::Unsure { address, why } => CommentTrouble::Unsure { address, message: why },
             T::NoRequest => CommentTrouble::NoRequest,
+            T::NoThread => CommentTrouble::NoThread,
             T::NoVersion => CommentTrouble::NoVersion,
             T::NotThere => CommentTrouble::NotThere,
             T::Refused(message) => CommentTrouble::Refused { message },
-        });
-        CommentItem { id: c.id, at: LineItem { old: c.old, line: c.line }, text: c.text.clone(), user: c.user.clone(), is_sending: c.is_sending, trouble }
+        }
+    }
+}
+
+impl From<&app::CommentView> for CommentItem {
+    fn from(c: &app::CommentView) -> CommentItem {
+        CommentItem { id: c.id, at: LineItem { old: c.old, line: c.line }, text: c.text.clone(), reply: c.reply.clone(), user: c.user.clone(), is_sending: c.is_sending, trouble: c.trouble.as_ref().map(Into::into) }
+    }
+}
+
+impl From<&app::ThreadView> for ThreadItem {
+    fn from(t: &app::ThreadView) -> ThreadItem {
+        let note = |n: &app::Note| NoteItem { id: n.id, author: n.author.clone(), time: n.time, text: n.text.clone() };
+        ThreadItem {
+            id: t.id.clone(),
+            at: LineItem { old: t.old, line: t.line },
+            has_moved: t.moved,
+            is_of_file: t.of_file,
+            is_resolved: t.is_resolved,
+            is_unfolded: t.is_unfolded,
+            has_draft: t.has_draft,
+            notes: t.notes.iter().map(note).collect(),
+        }
     }
 }
 
@@ -431,6 +488,7 @@ impl Snapshot {
                 old: o.old.iter().copied().collect(),
                 gaps: o.gaps.iter().copied().collect(),
                 closed: o.closed.iter().copied().collect(),
+                wraps: o.wraps,
                 added: document.as_ref().map_or(0, |d| d.0.facts.added),
                 removed: document.as_ref().map_or(0, |d| d.0.facts.removed),
                 document,
@@ -440,6 +498,7 @@ impl Snapshot {
                 takes_comments: o.takes_comments,
                 drafts: o.drafts.iter().map(|d| LineItem { old: d.0, line: d.1 }).collect(),
                 comment: o.comment.as_ref().map(Into::into),
+                threads: o.threads.iter().map(Into::into).collect(),
             }),
             reveal_serial: v.reveal.serial,
             reveal: match v.reveal.target {
@@ -467,6 +526,7 @@ impl Snapshot {
                 app::Toast::Refused => ToastKind::Refused { trouble: v.refused.as_ref().map_or(Trouble::NoFork, trouble) },
                 app::Toast::Commented => ToastKind::Commented,
                 app::Toast::NotSent => ToastKind::NotSent,
+                app::Toast::NoThreads => ToastKind::NoThreads { trouble: v.missing.as_ref().map_or(CommentTrouble::NoRequest, Into::into) },
             }),
         }
     }

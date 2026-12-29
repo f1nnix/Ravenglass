@@ -68,7 +68,7 @@ final class CommentBox: NSView, Styled {
             text.undoManager?.removeAllActions()
             text.setSelectedRange(NSRange(location: (c.text as NSString).length, length: 0))
         }
-        hint.stringValue = c.user.isEmpty ? tr("Comment") : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
+        hint.stringValue = c.reply != nil ? c.user.isEmpty ? tr("Reply") : tr("Reply as %@", c.user) : c.user.isEmpty ? tr("Comment") : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
         text.setAccessibilityLabel(hint.stringValue)
         text.isEditable = !c.isSending
         note.stringValue = c.isSending ? tr("Sending…") : c.trouble.map(RangeWords.trouble) ?? ""
@@ -86,7 +86,7 @@ final class CommentBox: NSView, Styled {
         case .noAccount, .denied, .readOnly: tr("Enter a New Token…")
         case .noVersion: tr("Get the Latest Version")
         case .unsure: tr("Open in the Browser")
-        case .unreachable, .noRequest, .notThere, .refused: nil
+        case .unreachable, .noRequest, .noThread, .notThere, .refused: nil
         }
     }
 

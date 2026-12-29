@@ -81,6 +81,7 @@ impl Model {
         }
         self.hub.accounts = accounts;
         (self.hub.found, self.hub.before) = Default::default();
+        self.ask_threads_anew(out);
         if self.palette.as_ref().is_some_and(|p| p.kind == PaletteKind::Requests) && self.hub.getting.is_none() {
             self.ask_requests(out);
             self.fill_palette();
@@ -278,6 +279,9 @@ impl Model {
             Ok(placed) if self.phase == Phase::Review && self.repo.as_ref().is_some_and(|r| r.root == placed.root) => {
                 self.palette = None;
                 self.saved.request = Some((*request).clone());
+                self.seek_again();
+                self.seek_threads(out);
+                self.ask_threads_anew(out);
                 self.touch(out);
                 self.say(match placed.state {
                     PlacedState::Moved => Toast::Moved,

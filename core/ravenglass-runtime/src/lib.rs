@@ -269,6 +269,7 @@ fn perform(op: GitOp, git: Option<Arc<Git>>, support: &Path) -> (GitOutput, Opti
         GitOp::Resolve { rev } => GitOutput::Resolved(git.commit(&rev)),
         GitOp::Remotes => GitOutput::Remotes(git.remotes()),
         GitOp::Spot { versions, at } => GitOutput::Spot(git.spot(&versions, &at)),
+        GitOp::Seats { doc, spots } => GitOutput::Seats(git.seats(&doc, &spots)),
     };
     (out, None)
 }
@@ -285,5 +286,6 @@ fn failed(op: &GitOp) -> GitOutput {
         GitOp::Remotes => GitOutput::Remotes(vec![]),
         GitOp::Place { .. } | GitOp::Copy { .. } => GitOutput::Placed(Err(PlaceError::Failed(why))),
         GitOp::Spot { .. } => GitOutput::Spot(Err(SpotError::Failed(why))),
+        GitOp::Seats { .. } => GitOutput::Seats(Vec::new()),
     }
 }

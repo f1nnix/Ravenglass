@@ -46,14 +46,14 @@ click 304 237
 wait
 expect comment-at 9
 wait
-run touch ../../silent
+run touch ../../lost
 press Send
 until comment-says The comment was sent, but $HOST didn’t answer. It may be there already: look before you send it again. HTTP 504
 expect comment Two of them|and one more
 shot comment-unsure
 press Open in the Browser
 expect link $GITLAB/shop/web/-/merge_requests/42
-run rm ../../silent
+run rm ../../lost
 # The token isn't good any more; the next one is good for reading only.
 run touch ../../expired
 press Send

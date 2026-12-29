@@ -3,16 +3,18 @@
 // counted in rows; a folded place takes two.
 
 import Foundation
+import RavenglassRust
 
 /// A row that keeps its identity while the column changes round it.
 struct RowKey: Hashable {
     enum Kind: UInt8 {
-        /// Lines, a folded place, the box of a comment.
+        /// Lines, a folded place, a box under a line.
         case new, old, gap, box
         var isLine: Bool { self == .new || self == .old }
     }
     var kind: Kind
-    /// A line; of a gap, the number of the change after it.
+    /// A line; of a gap, the number of the change after it; of a box, its
+    /// own number.
     var line: Int32
     /// Which row of a line that takes several.
     var part: Int32 = 0
@@ -36,8 +38,10 @@ final class Layout {
         var first: Int
     }
 
-    /// Room for a comment under a line.
+    /// Room under a line: for a thread, or for a comment that is written.
     struct Box: Equatable {
+        /// `nil`: the one that is written.
+        var thread: String?
         var isOld: Bool
         var line, rows: Int
     }
@@ -48,6 +52,7 @@ final class Layout {
     static let least = 4
 
     let doc: Doc
+    /// Cells in a row; `.max`: long lines aren't broken.
     let width: Int
     private(set) var items: [Item] = []
     private(set) var runs: [Run] = []
@@ -59,17 +64,20 @@ final class Layout {
     /// seen. A block whose first line isn't seen isn't folded.
     private(set) var shut: [Int: Range<Int>] = [:]
     private(set) var rows = 0
-    let box: Box?
-    /// `nil`: its line isn't seen, so it isn't either.
-    private var boxItem: Int?
+    /// Those of one line stand in this order.
+    let boxes: [Box]
+    /// Their items. One whose line isn't seen isn't seen either.
+    private(set) var boxItems: [Int: Int] = [:]
+    private var boxesByLine: [LineItem: [Int]]
     private var newItem: [Int32]
     private var oldItem: [Int: Int32] = [:]
     /// Lines in folded blocks; empty if there are none.
     private var isHidden: [Bool] = []
     let shapes: Shapes
 
-    init(doc: Doc, width: Int, fold: Bool, old: Set<Int>, open: Set<Int>, closed: Set<Int>, box: Box? = nil, shapes: Shapes) {
-        (self.doc, self.width, self.shapes, self.box) = (doc, width, shapes, box)
+    init(doc: Doc, width: Int, fold: Bool, old: Set<Int>, open: Set<Int>, closed: Set<Int>, boxes: [Box] = [], shapes: Shapes) {
+        (self.doc, self.width, self.shapes, self.boxes) = (doc, width, shapes, boxes)
+        boxesByLine = Dictionary(grouping: boxes.indices) { LineItem(old: boxes[$0].isOld, line: UInt32(boxes[$0].line)) }
         let count = doc.new.count, changes = doc.changes
         newItem = [Int32](repeating: -1, count: count)
         items.reserveCapacity(count + 16)
@@ -138,9 +146,11 @@ final class Layout {
     private func push(_ kind: RowKey.Kind, _ line: Int, _ change: Int, _ n: Int) {
         items.append(Item(kind: kind, line: Int32(line), change: Int32(change), top: Int32(rows), rows: Int32(n)))
         rows += n
-        guard let box, boxItem == nil, kind == (box.isOld ? .old : .new), line == box.line else { return }
-        boxItem = items.count
-        push(.box, line, change, box.rows)
+        guard kind.isLine, !boxesByLine.isEmpty, let own = boxesByLine.removeValue(forKey: LineItem(old: kind == .old, line: UInt32(line))) else { return }
+        for b in own {
+            boxItems[b] = items.count
+            push(.box, b, change, boxes[b].rows)
+        }
     }
 
     /// The item that takes this row, or the closest one.
@@ -158,7 +168,7 @@ final class Layout {
         case .new: line >= 0 && line < newItem.count && newItem[line] >= 0 ? Int(newItem[line]) : nil
         case .old: oldItem[line].map(Int.init)
         case .gap: gaps[line] == nil ? nil : items.indices.first { items[$0].kind == .gap && Int(items[$0].line) == line }
-        case .box: boxItem
+        case .box: boxItems[line]
         }
     }
 
@@ -167,6 +177,9 @@ final class Layout {
         guard let i = index(of: key.kind, Int(key.line)) else { return nil }
         return Int(items[i].top) + (key.kind == .gap ? 0 : min(Int(key.part), Int(items[i].rows) - 1))
     }
+
+    /// The same, but `nil` if the line has fewer rows now.
+    func row(of key: RowKey) -> Int? { top(of: key).flatMap { self.key(atRow: $0) == key ? $0 : nil } }
 
     func key(atRow row: Int) -> RowKey? {
         guard !items.isEmpty else { return nil }
@@ -186,7 +199,7 @@ final class Layout {
         guard !items.isEmpty else { return 0 }
         let i = items[index(atRow: row)]
         switch i.kind {
-        case .box where box?.isOld == false: return Int(i.line)
+        case .box where !boxes[Int(i.line)].isOld: return boxes[Int(i.line)].line
         case .new: return Int(i.line)
         case .old, .box: return doc.changes[Int(i.change)].new.lowerBound
         case .gap: return gaps[Int(i.line)]?.lowerBound ?? 0

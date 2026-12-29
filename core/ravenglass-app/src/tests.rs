@@ -32,6 +32,8 @@ struct Shell {
     placing: Vec<Request<GitOp>>,
     /// Lines that are looked for in a merge request.
     spotting: Vec<Request<GitOp>>,
+    /// Questions about its threads.
+    pages: Vec<Request<WebOp>>,
 }
 
 fn files(list: &[(&'static str, &str)]) -> Files {
@@ -44,7 +46,7 @@ fn id(text: &str) -> String {
 
 impl Shell {
     fn new(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
-        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![] }
+        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![] }
     }
 
     fn opened(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
@@ -72,6 +74,7 @@ impl Shell {
                 Effect::Git(r) if matches!(r.operation, GitOp::Place { .. } | GitOp::Copy { .. }) => self.placing.push(r),
                 Effect::Git(r) if matches!(r.operation, GitOp::Spot { .. }) => self.spotting.push(r),
                 Effect::Git(r) => self.git(r),
+                Effect::Web(r) if r.operation.path.contains("discussions?") => self.pages.push(r),
                 Effect::Web(r) => self.asked.push(r),
                 Effect::Watch(r) => self.watch = Some(r),
                 Effect::Time(r) => self.sleeping.push(r),
@@ -118,6 +121,8 @@ impl Shell {
             GitOp::Points => GitOutput::Points(Points { main: Some("main".into()), commits: vec![Commit { id: "h1".into(), subject: "one".into(), ..Commit::default() }], own: 1, ..Points::default() }),
             GitOp::Resolve { .. } => GitOutput::Resolved(None),
             GitOp::Remotes => GitOutput::Remotes(vec![Remote { name: "origin".into(), url: "git@g.test:shop/web.git".into() }]),
+            // Here a line has the same number in every version.
+            GitOp::Seats { spots, .. } => GitOutput::Seats(spots.iter().map(|s| Seat { old: s.new_line.is_none() && s.old_line.is_some(), line: s.new_line.or(s.old_line).map_or(0, |l| l - 1), moved: false }).collect()),
             GitOp::Place { .. } | GitOp::Copy { .. } | GitOp::Spot { .. } => unreachable!(),
         };
         let more = self.core.resolve(&mut r, out).unwrap();
@@ -513,6 +518,29 @@ fn it_is_written_down_once_in_a_while() {
 }
 
 #[test]
+fn a_file_remembers_that_its_lines_are_whole() {
+    let (main, disk) = ([("a.md", "1\n"), ("b.rs", "1\n")], [("a.md", "2\n"), ("b.rs", "2\n")]);
+    let mut s = Shell::reading(&main, &disk);
+    let wraps = |s: &Shell| s.view().open.unwrap().wraps;
+    assert!(wraps(&s));
+    s.send(Event::SetWrap(false));
+    assert!(!wraps(&s));
+    // Only this one.
+    s.send(Event::StepFile { forward: true });
+    assert!(wraps(&s));
+    s.send(Event::StepFile { forward: false });
+    assert!(!wraps(&s));
+    s.send(Event::Quitting);
+    let kept = s.kept.clone();
+    let mut s = Shell::new(&main, &disk);
+    s.kept = kept;
+    s.send(Event::Open { path: "/r".into(), range: None });
+    assert!(!wraps(&s));
+    s.send(Event::SetWrap(true));
+    assert!(wraps(&s));
+}
+
+#[test]
 fn steps_faster_than_the_screen_go_one_by_one() {
     let mut s = Shell::reading(&[("a.rs", &lines(0..100))], &[("a.rs", &edited(&[5, 40, 60, 80]))]);
     // The screen still shows the first lines at every press.
@@ -889,4 +917,229 @@ fn only_a_merge_request_takes_comments() {
     s.send(Event::Select("same.rs".into()));
     s.send(Event::Comment { old: false, line: 0 });
     assert_eq!((s.view().open.unwrap().takes_comments, s.comment()), (false, None));
+}
+
+/// A thread as GitLab gives it; `line`: old and new.
+fn thread(id: &str, path: &str, line: (Option<u32>, Option<u32>), resolved: bool, notes: &[(u64, &str, &str)]) -> String {
+    let position = serde_json::json!({ "base_sha": COMMIT, "start_sha": COMMIT, "head_sha": COMMIT, "old_path": path, "new_path": path, "position_type": "text", "old_line": line.0, "new_line": line.1 });
+    let note = |(n, user, text): &(u64, &str, &str)| serde_json::json!({ "id": n, "type": "DiffNote", "body": text, "author": { "name": user.to_uppercase(), "username": user }, "created_at": "2026-12-01T10:00:00.000Z", "system": false, "resolvable": true, "resolved": resolved, "position": position });
+    serde_json::json!({ "id": id, "individual_note": false, "notes": notes.iter().map(note).collect::<Vec<_>>() }).to_string()
+}
+
+impl Shell {
+    /// GitLab answers the last question about threads.
+    fn threads(&mut self, status: u16, threads: &[String]) {
+        let mut r = self.pages.pop().expect("nobody asked for threads");
+        let more = self.core.resolve(&mut r, WebAnswer { status, body: format!("[{}]", threads.join(",")).into(), ..WebAnswer::default() }).unwrap();
+        self.run(more);
+    }
+
+    /// Those of the open file: line, whether it is an old one, what was said.
+    fn said(&self) -> Vec<(u32, bool, Vec<String>)> {
+        self.view().open.map(|o| o.threads).unwrap_or_default().iter().map(|t| (t.line, t.old, t.notes.iter().map(|n| n.text.clone()).collect())).collect()
+    }
+
+    /// Threads by files, as the list shows them.
+    fn counted(&self) -> Vec<(String, u32, bool)> {
+        self.view().rows.iter().filter(|r| r.threads > 0 || r.written).map(|r| (r.path.to_string(), r.threads, r.written)).collect()
+    }
+}
+
+#[test]
+fn threads_of_the_request_are_at_their_lines() {
+    let mut s = in_request(&[("a.rs", "1\n2\n3\n"), ("b.rs", "1\n")], &[("a.rs", "1\ntwo\n3\n"), ("b.rs", "2\n")]);
+    let system = r#"{"id":"s","notes":[{"id":1,"body":"added 1 commit","system":true}]}"#.to_string();
+    let general = r#"{"id":"g","individual_note":true,"notes":[{"id":2,"body":"Nice","author":{"name":"Bea","username":"bea"},"created_at":"x","system":false,"resolvable":false}]}"#.to_string();
+    let picture = thread("p", "a.rs", (None, None), false, &[(3, "bea", "a picture")]);
+    s.threads(200, &[system, general, picture, thread("t2", "a.rs", (Some(3), Some(3)), true, &[(6, "bea", "done?"), (7, "ann", "done")]), thread("t1", "a.rs", (None, Some(2)), false, &[(5, "bea", "Why?")]), thread("t3", "b.rs", (None, Some(1)), false, &[(8, "bea", "b")]), thread("t4", "c.rs", (None, Some(1)), false, &[(9, "bea", "not here")])]);
+    assert_eq!(s.said(), [(1, false, vec!["Why?".to_string()]), (2, false, vec!["done?".into(), "done".into()])]);
+    let o = s.view().open.unwrap();
+    assert_eq!((o.threads[0].is_unfolded, o.threads[1].is_unfolded, &*o.threads[0].notes[0].author, o.threads[0].notes[0].time), (true, false, "BEA", 1_796_119_200));
+    assert_eq!(s.counted(), [("a.rs".to_string(), 1, false), ("b.rs".into(), 1, false)]);
+    // Folded and unfolded.
+    s.send(Event::ToggleThread("t1".into()));
+    s.send(Event::ToggleThread("t2".into()));
+    assert_eq!(s.view().open.unwrap().threads.iter().map(|t| t.is_unfolded).collect::<Vec<_>>(), [false, true]);
+    // The agent writes above them: they go along with their lines.
+    s.hold = true;
+    s.write("a.rs", Some("0\n1\ntwo\n3\n"));
+    s.release();
+    s.send(Event::Select("b.rs".into()));
+    assert_eq!(s.said(), [(0, false, vec!["b".to_string()])]);
+}
+
+#[test]
+fn what_was_sent_stays_at_its_line() {
+    let mut s = in_request(&[("a.rs", "1\n2\n3\n")], &[("a.rs", "1\ntwo\n3\n")]);
+    s.threads(200, &[]);
+    s.send(Event::Comment { old: false, line: 1 });
+    s.answer("versions", 200, &versions());
+    s.spotted(Ok((None, Some(2))));
+    s.send(Event::TypeComment("Why?".into()));
+    assert_eq!(s.counted(), [("a.rs".to_string(), 0, true)]);
+    s.send(Event::SendComment);
+    // The answer has the thread: it is there before anything else is asked.
+    let mine = thread("t1", "a.rs", (None, Some(2)), false, &[(5, "ann", "Why?")]);
+    s.answer("discussions", 201, &mine);
+    assert_eq!((s.said(), s.comment(), s.view().toast), (vec![(1, false, vec!["Why?".to_string()])], None, None));
+    assert_eq!(s.counted(), [("a.rs".to_string(), 1, false)]);
+    // Asked for at once, and what was asked before that doesn't count.
+    assert_eq!(s.pages.len(), 1);
+    s.threads(200, &[thread("t1", "a.rs", (None, Some(2)), false, &[(5, "ann", "Why?"), (6, "bea", "Because")])]);
+    assert_eq!(s.said()[0].2, ["Why?", "Because"]);
+    // An answer to it: the box is under the thread, and it needs no line.
+    s.send(Event::Reply("t1".into()));
+    let c = s.comment().unwrap();
+    assert_eq!((c.reply.as_deref(), c.line, s.asked.len(), s.drafts()), (Some("t1"), 1, 0, vec![]));
+    s.send(Event::TypeComment("I see".into()));
+    // Another comment on that very line is another one.
+    s.send(Event::Comment { old: false, line: 1 });
+    assert_eq!((s.comment().unwrap().text, s.view().open.unwrap().threads[0].has_draft), (String::new(), true));
+    s.send(Event::Reply("t1".into()));
+    s.asked.clear();
+    s.send(Event::SendComment);
+    s.send(Event::SendComment);
+    assert_eq!((s.asked.len(), &*s.asked[0].operation.path, s.posted()), (1, "projects/shop%2Fweb/merge_requests/1/discussions/t1/notes", vec![serde_json::json!({ "body": "I see" })]));
+    s.answer("notes", 201, r#"{"id":7,"body":"I see","author":{"name":"ANN","username":"ann"},"created_at":"2026-12-01T11:00:00Z"}"#);
+    assert_eq!((s.said()[0].2.len(), s.comment(), s.drafts()), (3, None, vec![]));
+    // The thread was deleted meanwhile.
+    s.send(Event::Reply("t1".into()));
+    s.send(Event::TypeComment("too late".into()));
+    s.send(Event::SendComment);
+    s.answer("notes", 404, r#"{"message":"404 Discussion Not Found"}"#);
+    assert_eq!(s.comment().unwrap().trouble, Some(CommentTrouble::NoThread));
+    s.threads(200, &[]);
+    assert_eq!((s.said(), &*s.comment().unwrap().text), (vec![], "too late"));
+}
+
+#[test]
+fn threads_are_asked_for_again_and_again() {
+    let one = |text: &str| thread("t1", "a.rs", (None, Some(1)), false, &[(5, "bea", text)]);
+    let mut s = in_request(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    // A page that is full is followed by another.
+    let full: Vec<String> = (0..100).map(|n| thread(&format!("x{n}"), "other.rs", (None, Some(1)), false, &[(n, "bea", "x")])).collect();
+    assert!(s.pages[0].operation.path.ends_with("merge_requests/1/discussions?per_page=100&page=1"));
+    s.threads(200, &full);
+    assert!(s.pages[0].operation.path.ends_with("&page=2") && s.said().is_empty());
+    s.threads(200, &[one("first")]);
+    assert_eq!(s.said()[0].2, ["first"]);
+    // In a while, once more; nobody asks twice at a time.
+    s.wake();
+    s.send(Event::Refresh);
+    assert_eq!(s.pages.len(), 1);
+    s.threads(200, &[one("second")]);
+    assert_eq!(s.said()[0].2, ["second"]);
+    // Nobody looks: nothing is asked till somebody does.
+    s.send(Event::Watched(false));
+    s.wake();
+    assert!(s.pages.is_empty());
+    s.send(Event::Watched(true));
+    s.threads(502, &[]);
+    // What is known stays, and the trouble is said once.
+    let v = s.view();
+    assert_eq!((s.said()[0].2.clone(), v.toast.map(|t| t.1), v.missing.is_some()), (vec!["second".to_string()], Some(Toast::NoThreads), true));
+    let said = s.view().toast;
+    s.wake();
+    s.threads(502, &[]);
+    assert_eq!(s.view().toast, said);
+    s.wake();
+    s.threads(200, &[]);
+    assert_eq!((s.said(), s.view().missing), (vec![], None));
+    // A token that isn't good isn't tried over and over.
+    s.wake();
+    s.threads(401, &[]);
+    s.wake();
+    assert!(s.pages.is_empty() && matches!(s.view().missing, Some(CommentTrouble::Denied { .. })));
+    s.send(Event::Refresh);
+    s.threads(200, &[]);
+    // Signed out: nobody is asked; and signed in again.
+    s.send(Event::Accounts(vec![]));
+    assert!(s.pages.is_empty() && matches!(s.view().missing, Some(CommentTrouble::NoAccount { .. })));
+    s.send(Event::Accounts(vec![Account { address: "https://g.test".into(), user: "ann".into() }]));
+    s.threads(200, &[one("back")]);
+    assert_eq!(s.said()[0].2, ["back"]);
+    // Another repository has no threads, and asks for none.
+    let mut s = Shell::reading(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    s.send(Event::Refresh);
+    assert!(s.pages.is_empty());
+}
+
+#[test]
+fn a_comment_without_an_answer_is_found_among_the_threads() {
+    let mut s = in_request(&[("a.rs", "1\n2\n")], &[("a.rs", "1\ntwo\n")]);
+    // The same words were said before.
+    let before = thread("t0", "a.rs", (None, Some(2)), false, &[(5, "ann", "Why?")]);
+    s.threads(200, std::slice::from_ref(&before));
+    s.send(Event::Comment { old: false, line: 1 });
+    s.answer("versions", 200, &versions());
+    s.spotted(Ok((None, Some(2))));
+    s.send(Event::TypeComment("Why?".into()));
+    s.send(Event::SendComment);
+    s.answer("discussions", 504, "");
+    assert!(matches!(s.comment().unwrap().trouble, Some(CommentTrouble::Unsure { .. })));
+    // It isn't there, nor is what somebody else said.
+    s.threads(200, &[before.clone(), thread("t1", "a.rs", (None, Some(2)), false, &[(6, "bea", "Why?")])]);
+    assert_eq!(s.comment().unwrap().text, "Why?");
+    s.wake();
+    s.threads(200, &[before, thread("t2", "a.rs", (None, Some(2)), false, &[(7, "ann", "Why?")])]);
+    assert_eq!((s.comment(), s.drafts(), s.said().len()), (None, vec![], 2));
+}
+
+#[test]
+fn a_thread_on_a_line_that_was_taken_away_shows_it_once() {
+    let mut s = in_request(&[("a.rs", "1\n2\n3\n")], &[("a.rs", "1\n3\n")]);
+    let old = |s: &Shell| s.view().open.unwrap().old.into_iter().collect::<Vec<_>>();
+    assert!(old(&s).is_empty());
+    let there = [thread("t1", "a.rs", (Some(2), None), false, &[(5, "bea", "Why not?")])];
+    s.threads(200, &there);
+    assert_eq!((old(&s), s.said()), (vec![0], vec![(1, true, vec!["Why not?".to_string()])]));
+    // The user hides it, and it stays so.
+    s.send(Event::ToggleOld(Some(0)));
+    s.wake();
+    s.threads(200, &[thread("t1", "a.rs", (Some(2), None), false, &[(5, "bea", "Why not?"), (6, "bea", "?")])]);
+    assert!(old(&s).is_empty());
+}
+
+#[test]
+fn an_answer_brings_a_read_file_back() {
+    let one = |notes: &[(u64, &str, &str)]| thread("t1", "a.rs", (None, Some(1)), false, notes);
+    let mut s = in_request(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
+    // It was read before anybody knew what is said there: that isn't news.
+    s.send(Event::SetRead { path: "a.rs".into(), read: true });
+    s.send(Event::ShowRead(true));
+    s.threads(200, &[one(&[(5, "ann", "Why?")])]);
+    assert_eq!(s.rows(), ["a.rs +", "b.rs"]);
+    // The user's own word, from somewhere else, isn't either.
+    s.wake();
+    s.threads(200, &[one(&[(5, "ann", "Why?"), (6, "ann", "I mean it")])]);
+    assert_eq!(s.rows(), ["a.rs +", "b.rs"]);
+    s.wake();
+    s.threads(200, &[one(&[(5, "ann", "Why?"), (6, "ann", "I mean it"), (7, "bea", "Because")])]);
+    assert_eq!(s.rows(), ["a.rs ?", "b.rs"]);
+    // Read, and answered while the program was closed.
+    s.send(Event::SetRead { path: "a.rs".into(), read: true });
+    s.send(Event::Quitting);
+    s.pages.clear();
+    s.send(Event::Open { path: "/r".into(), range: None });
+    s.threads(200, &[one(&[(5, "ann", "Why?"), (6, "ann", "I mean it"), (7, "bea", "Because")])]);
+    assert_eq!(s.rows(), ["a.rs +", "b.rs"]);
+    s.wake();
+    s.threads(200, &[one(&[(5, "ann", "Why?"), (7, "bea", "Because"), (8, "bea", "Is it clear?")])]);
+    assert_eq!(s.rows(), ["a.rs ?", "b.rs"]);
+}
+
+#[test]
+fn only_what_is_about_a_file_is_a_thread() {
+    let wire = |position: &str| format!(r#"[{{"id":"t","notes":[{{"id":4,"body":"x","author":null,"system":false,"position":{position}}}]}}]"#);
+    let of = |kind: &str, more: &str| wire(&format!(r#"{{"position_type":"{kind}","base_sha":"{COMMIT}","start_sha":"{COMMIT}","head_sha":"{COMMIT}","old_path":"a.rs","new_path":"b.rs"{more}}}"#));
+    let read = |body: &str| requests::read_threads(body.as_bytes()).map(|(n, t)| (n, t.into_iter().map(|t| (t.spot.old_path, t.spot.new_path, t.spot.old_line, t.spot.new_line)).collect::<Vec<_>>()));
+    let at = |old, new| Some((1, vec![("a.rs".to_string(), "b.rs".to_string(), old, new)]));
+    assert_eq!(read(&of("text", r#","old_line":3,"new_line":null"#)), at(Some(3), None));
+    assert_eq!(read(&of("file", "")), at(None, None));
+    // A picture, a line that isn't there, nothing, and a name git could take
+    // for something else.
+    for other in [of("image", r#","x":1"#), of("text", ""), wire("null"), of("text", r#","new_line":1"#).replace(COMMIT, "--output=x")] {
+        assert_eq!(read(&other), Some((1, vec![])));
+    }
+    assert_eq!((read("<html>"), read("[]")), (None, Some((0, vec![]))));
 }

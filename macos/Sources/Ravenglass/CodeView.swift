@@ -14,12 +14,16 @@ final class CodeView: NSView, PageEvents, Styled {
         var old: Set<Int> = [], gaps: Set<Int> = []
         /// Folded blocks, by their first lines.
         var closed: Set<Int> = []
+        /// Long lines are broken; if not, the text goes sideways.
+        var wraps = true
         var current: Int?
         /// It is of a merge request: its lines can be commented on.
         var takesComments = false
         /// Lines with a comment that isn't sent, and the one that is written.
         var drafts: [LineItem] = []
         var comment: CommentItem?
+        /// What is written at GitLab, from the first line to the last.
+        var threads: [ThreadItem] = []
 
         fileprivate var marked: Set<LineItem> { Set(drafts + [comment?.at].compactMap { $0 }) }
     }
@@ -39,12 +43,18 @@ final class CodeView: NSView, PageEvents, Styled {
     /// For the line that was clicked, if it can be commented on.
     var makeMenu: (LineItem?) -> NSMenu? = { _ in nil }
     var onComment: (LineItem) -> Void = { _ in }
+    var onReply: (String) -> Void = { _ in }
     /// Where a comment is written, under its line.
     let box = CommentBox()
+    /// Threads that were on the screen, and how each is drawn.
+    private(set) var threads: [String: ThreadBox] = [:]
+    private var fits: [String: ThreadBox.Fit] = [:]
+    /// The thread that was just clicked: its line is the one that stays.
+    private var holdThread: String?
 
     private(set) var doc: Doc?
     private(set) var path = ""
-    private(set) var column: Layout?
+    private(set) var column: Layout? { didSet { scroll.wide = wide } }
     private(set) var state = State() { didSet { marked = state.marked } }
     private var marked: Set<LineItem> = []
     private var painter = CodePainter(size: Settings.codeSize)
@@ -78,6 +88,8 @@ final class CodeView: NSView, PageEvents, Styled {
     private var place: (key: RowKey, y: CGFloat)?
     private var told: (time: CFTimeInterval, timer: Timer?) = (0, nil)
     private var laidWidth: CGFloat = 0
+    /// How far to the side the rows are drawn.
+    private var drawnAside: CGFloat = 0
 
     private var row: CGFloat { painter.row }
 
@@ -94,6 +106,15 @@ final class CodeView: NSView, PageEvents, Styled {
     /// The place of the plus in a row.
     private var plus: CGRect { CGRect(x: numbersRight - row + 5, y: 1, width: row - 2, height: row - 2) }
     private var cells: Int { max(20, Int((bounds.width - textLeft - 18) / painter.cell)) }
+    /// Where the text of a line begins; left of `textLeft` nothing of it is
+    /// seen.
+    private var lineLeft: CGFloat { textLeft - scroll.aside }
+    private var textEdge: CGFloat { textLeft - 2 }
+    private var wide: CGFloat { column.map { $0.width == .max ? textLeft + CGFloat($0.doc.longest) * painter.cell + 18 : 0 } ?? 0 }
+    /// Whether it makes a difference if long lines are broken.
+    var hasLongLines: Bool { (doc?.longest ?? 0) > cells }
+    /// That may be another now.
+    var onFit: () -> Void = {}
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -109,12 +130,13 @@ final class CodeView: NSView, PageEvents, Styled {
             scroll.content.addSublayer(l)
         }
         scroll.page.events = self
+        scroll.hasHorizontalScroller = true
         scroll.onScroll = { [weak self] in self?.scrolled() }
         scroll.onHand = { [weak self] in self?.place = nil }
         scroll.onSettle = { [weak self] in self?.tell(now: true) }
-        scroll.onPut = { [weak self] in self?.placeBox() }
+        scroll.onPut = { [weak self] in self?.placeBoxes() }
         box.isHidden = true
-        box.onGrow = { [weak self] in self?.fitBox() }
+        box.onGrow = { [weak self] in self?.fitBoxes() }
         scroll.page.addSubview(box)
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
@@ -140,14 +162,17 @@ final class CodeView: NSView, PageEvents, Styled {
         }
         if next.id != doc.id {
             update(next, new, layout)
-        } else if new.fold != state.fold || new.old != state.old || new.gaps != state.gaps || new.closed != state.closed {
+        } else if new.fold != state.fold || new.old != state.old || new.gaps != state.gaps || new.closed != state.closed || new.wraps != state.wraps {
             turn(new, layout)
         } else {
             state = new
-            fitBox()
+            fitBoxes()
             if new.current != was.current { recolour() }
         }
-        if let reveal { go(reveal, soft: true) }
+        if let reveal {
+            go(reveal, soft: true)
+            if case let .change(c) = reveal { goAside(Int(c)) }
+        }
     }
 
     /// Another file.
@@ -161,8 +186,12 @@ final class CodeView: NSView, PageEvents, Styled {
         (doc, self.path, state, selection, place, hover, hoverChange, hoverBlock, hoverLine) = (next, path, new, nil, nil, nil, nil, nil, nil)
         (matches, match) = ([], nil)
         shapes = Shapes()
+        for t in threads.values { t.removeFromSuperview() }
+        (threads, holdThread) = ([:], nil)
+        // Those of another file are kept: the reader comes back.
+        if fits.count > 1000 { fits = [:] }
         column = next.map(make)
-        scroll.place(height: height, offset: 0)
+        scroll.place(height: height, offset: 0, aside: 0)
         go(target, soft: false)
         tile()
         if ghost.sublayers != nil, window != nil {
@@ -178,7 +207,8 @@ final class CodeView: NSView, PageEvents, Styled {
 
     private func make(_ doc: Doc) -> Layout {
         laidWidth = bounds.width
-        return Layout(doc: doc, width: cells, fold: state.fold, old: state.old, open: state.gaps, closed: state.closed, box: room, shapes: shapes)
+        defer { onFit() }
+        return Layout(doc: doc, width: state.wraps ? cells : .max, fold: state.fold, old: state.old, open: state.gaps, closed: state.closed, boxes: rooms, shapes: shapes)
     }
 
     private var height: CGFloat { CGFloat(column?.rows ?? 0) * row }
@@ -206,6 +236,20 @@ final class CodeView: NSView, PageEvents, Styled {
         let was = state
         state = new
         let layout = make(old.doc)
+        if was.wraps != new.wraps {
+            let here = seen(old).first
+            if !new.wraps {
+                fold(to: layout, pin(old, layout))
+                place = here
+            } else if let place, let b = layout.top(of: place.key) {
+                // Back to the very place where they were made whole.
+                change(to: layout, offset: CGFloat(b) * row - place.y)
+                self.place = nil
+            } else {
+                change(to: layout, pin(old, layout))
+            }
+            return
+        }
         let flipped = was.old.symmetricDifference(new.old), top = scroll.offset
         if was.fold == new.fold, was.gaps == new.gaps, flipped.count == 1, let c = flipped.first, let a = old.extent(of: c)?.lowerBound, let b = layout.extent(of: c)?.lowerBound {
             let y = CGFloat(a) * row - top, opens = new.old.contains(c)
@@ -313,6 +357,7 @@ final class CodeView: NSView, PageEvents, Styled {
     private func change(to new: Layout, offset after: CGFloat, _ rekey: ((RowKey) -> RowKey?)? = nil, soft: Bool = true) {
         let old = column, before = scroll.offset, row = row, view = scroll.view
         let going = scroll.isGliding ? scroll.settled - before : nil, boxWas = box.isHidden ? nil : box.frame.minY - scroll.above
+        let threadsWere = threads.filter { !$0.value.isHidden }.mapValues { $0.frame.minY - scroll.above }
         var was: [RowKey: RowLayer] = [:], gone: [RowLayer] = []
         for (k, l) in rows {
             if let rekey {
@@ -330,13 +375,17 @@ final class CodeView: NSView, PageEvents, Styled {
         scroll.place(height: CGFloat(new.rows) * row, offset: after)
         let from = { (y: CGFloat, to: CGFloat) in min(max((y - before) - (to - after), -view), view) }
         if soft, let boxWas, let l = box.layer { Motion.move(l, from: from(boxWas, box.frame.minY - scroll.above)) }
+        for (id, t) in threads where soft && !t.isHidden {
+            guard let l = t.layer else { continue }
+            if let y = threadsWere[id] { Motion.move(l, from: from(y, t.frame.minY - scroll.above)) } else { Motion.fadeIn(l) }
+        }
         rows = [:]
         Motion.still {
             for (key, r) in visible(new) {
                 let y = CGFloat(r) * row
                 if let l = was.removeValue(forKey: key) {
                     let delta = from(l.position.y, y)
-                    let isTurned = key.kind == .new && (old?.shut[Int(key.line)] == nil) != (new.shut[Int(key.line)] == nil)
+                    let isTurned = old?.width != new.width || drawnAside != scroll.aside || key.kind == .new && (old?.shut[Int(key.line)] == nil) != (new.shut[Int(key.line)] == nil)
                     put(l, key, y, redraw: rekey != nil || isTurned || l.width != bounds.width)
                     rows[key] = l
                     if soft { Motion.move(l, from: delta) }
@@ -345,11 +394,11 @@ final class CodeView: NSView, PageEvents, Styled {
                     put(l, key, y, redraw: true)
                     rows[key] = l
                     guard soft else { continue }
-                    if rekey == nil, let r = old?.top(of: key) { Motion.move(l, from: from(CGFloat(r) * row, y)) } else { Motion.fadeIn(l) }
+                    if rekey == nil, let r = old?.row(of: key) { Motion.move(l, from: from(CGFloat(r) * row, y)) } else { Motion.fadeIn(l) }
                 }
             }
             for (key, l) in was {
-                if soft, let r = new.top(of: key) {
+                if soft, let r = new.row(of: key) {
                     let y = CGFloat(r) * row, delta = from(l.position.y, y)
                     // Only as far as it is seen.
                     l.position.y = l.position.y - before + after - delta
@@ -363,6 +412,7 @@ final class CodeView: NSView, PageEvents, Styled {
                 if soft { Motion.remove(l) { [weak self] in self?.retire(l) } } else { retire(l) }
             }
             bands = [:]
+            drawnAside = scroll.aside
             drawBands(bandsWere, soft: soft, shift: after - before)
         }
         drawMarks()
@@ -394,6 +444,30 @@ final class CodeView: NSView, PageEvents, Styled {
         if soft { scroll.glide(to: to) } else { scroll.place(height: height, offset: to) }
     }
 
+    /// Whole lines: back to their beginning, or to the first word of the
+    /// change if it is farther than can be seen from there.
+    private func goAside(_ change: Int) {
+        guard !state.wraps, let doc, change < doc.changes.count else { return }
+        var word: ClosedRange<CGFloat>?
+        for line in doc.changes[change].new where word == nil {
+            doc.new.words.each(line) { start, length, _ in
+                if word == nil { word = extent(line, start, start + length) }
+            }
+        }
+        scroll.glide(aside: word.map { $0.upperBound > textWidth ? $0.lowerBound - textWidth / 4 : 0 } ?? 0)
+    }
+
+    /// The width in which the text is seen.
+    private var textWidth: CGFloat { bounds.width - textLeft - 18 }
+
+    /// From where to where these units are in a whole line.
+    private func extent(_ line: Int, _ a: Int, _ b: Int) -> ClosedRange<CGFloat>? {
+        guard let doc, line < doc.new.count else { return nil }
+        let shape = shapes.of(doc.new, false, line, .max), n = shape.units.count
+        let from = CGFloat(shape.cell(min(a, n))) * painter.cell
+        return from...max(from, CGFloat(shape.cell(min(b, n))) * painter.cell)
+    }
+
     /// On through the change that is read, if it doesn't fit; `false`: it is
     /// seen to its end.
     func page(forward: Bool) -> Bool {
@@ -410,6 +484,14 @@ final class CodeView: NSView, PageEvents, Styled {
         place = nil
         return true
     }
+
+    /// To the side; `false`: there is nothing there.
+    func move(aside n: CGFloat) -> Bool {
+        guard scroll.wide > bounds.width else { return false }
+        scroll.glide(aside: scroll.settledAside + n * painter.cell)
+        return true
+    }
+    func move(toSide end: Bool) -> Bool { move(aside: end ? scroll.wide : -scroll.wide) }
 
     func move(rows n: CGFloat) { hand(scroll.settled + n * row) }
     func move(pages n: CGFloat) { hand(scroll.settled + n * (scroll.view - 2 * row)) }
@@ -486,6 +568,10 @@ final class CodeView: NSView, PageEvents, Styled {
                 if let l = rows.removeValue(forKey: key) { next[key] = l } else { missing.append((key, r)) }
             }
             for l in rows.values { retire(l) }
+            if drawnAside != scroll.aside {
+                drawnAside = scroll.aside
+                for (key, l) in next where key.kind != .gap { l.setNeedsDisplay() }
+            }
             for (key, r) in missing {
                 let l = layer()
                 put(l, key, CGFloat(r) * row, redraw: true)
@@ -552,32 +638,38 @@ final class CodeView: NSView, PageEvents, Styled {
         let shape = shapes.of(side, isOld, line, layout.width), part = Int(l.key.part)
         guard part < shape.breaks.count else { return }
         if part == 0, !paintPlus(ctx, LineItem(old: isOld, line: UInt32(line)), look) { painter.number(ctx, line + 1, right: numbersRight, colour: isOld ? look.removed.words : look.faint) }
+        let isShut = !isOld && layout.shut[line] != nil
+        if !isOld, part == 0, isShut || hasArrows, side.blocks.beginning(line) != nil {
+            Symbols.draw(ctx, isShut ? "chevron.right" : "chevron.down", size: Island.Icon.small, weight: .semibold, colour: isShut || hoverBlock == line ? look.dim : look.faint, middle: CGPoint(x: numbersRight + 11, y: row / 2))
+        }
+        let left = lineLeft
+        if left < textLeft { ctx.clip(to: CGRect(x: textEdge, y: 0, width: bounds.width, height: row)) }
+        // The text ends where the count of what is folded begins.
+        let count = isShut && part == shape.breaks.count - 1 ? countPlace(line) : nil
+        ctx.saveGState()
+        if let count { ctx.clip(to: CGRect(x: 0, y: 0, width: count.minX - 4, height: row)) }
         // The edges of the blocks it is in, one under another down the file.
         let lead = part > 0 ? .max : side.lead(shape)
         side.blocks.each(around: line) { b in
             guard b.indent < lead else { return }
             ctx.setFillColor(look.line)
-            ctx.fill(CGRect(x: (textLeft + CGFloat(b.indent) * painter.cell).rounded(), y: 0, width: Island.Stroke.line, height: row))
+            ctx.fill(CGRect(x: (left + CGFloat(b.indent) * painter.cell).rounded(), y: 0, width: Island.Stroke.line, height: row))
         }
-        let range = shape.units(ofRow: part), colour = isOld ? look.removed.words : look.modified.words
+        // Of a line that isn't broken, only what is seen.
+        let range = layout.width < .max ? shape.units(ofRow: part) : shape.units(ofRow: part, from: scroll.aside / painter.cell, to: (scroll.aside + bounds.width - textLeft) / painter.cell)
+        let colour = isOld ? look.removed.words : look.modified.words
         side.words.each(line) { start, length, _ in
             let a = max(start, range.lowerBound), b = min(start + length, range.upperBound)
             guard a < b else { return }
-            let x = textLeft + CGFloat(shape.x(a, inRow: part)) * painter.cell, w = CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell
+            let x = left + CGFloat(shape.x(a, inRow: part)) * painter.cell, w = CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell
             ctx.setFillColor(colour)
             ctx.addPath(CGPath(roundedRect: CGRect(x: x - 1, y: 1, width: w + 2, height: row - 2), cornerWidth: 3, cornerHeight: 3, transform: nil))
             ctx.fillPath()
         }
-        painter.text(ctx, shape, part: part, side: side, line: line, x: textLeft, look: look)
-        guard !isOld else { return }
-        let isShut = layout.shut[line] != nil
-        if part == 0, isShut || hasArrows, side.blocks.beginning(line) != nil {
-            Symbols.draw(ctx, isShut ? "chevron.right" : "chevron.down", size: Island.Icon.small, weight: .semibold, colour: isShut || hoverBlock == line ? look.dim : look.faint, middle: CGPoint(x: numbersRight + 11, y: row / 2))
-        }
-        if part == shape.breaks.count - 1, let count = countPlace(line) {
+        painter.text(ctx, shape, part: part, range, side: side, line: line, x: left, look: look)
+        ctx.restoreGState()
+        if let count {
             let hides = changes(in: layout.shut[line]!) > 0
-            ctx.setFillColor(look.host)
-            ctx.fill(count.insetBy(dx: -4, dy: 0))
             ctx.setFillColor(hides ? look.modified.words : hoverBlock == line ? look.row : look.fill)
             ctx.addPath(CGPath(roundedRect: count, cornerWidth: Island.Radius.mark, cornerHeight: Island.Radius.mark, transform: nil))
             ctx.fillPath()
@@ -602,8 +694,8 @@ final class CodeView: NSView, PageEvents, Styled {
     /// `12 lines, 2 changes`: what is in a folded block.
     private func countWords(_ head: Int) -> String {
         guard let lines = column?.shut[head] else { return "" }
-        let n = changes(in: lines)
-        return [count("%lld lines", lines.count), n > 0 ? count("%lld changes", n) : nil].compactMap { $0 }.joined(separator: ", ")
+        let n = changes(in: lines), t = threads(in: lines)
+        return [count("%lld lines", lines.count), n > 0 ? count("%lld changes", n) : nil, t > 0 ? count("%lld threads", t) : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func changes(in lines: Range<Int>) -> Int {
@@ -614,7 +706,7 @@ final class CodeView: NSView, PageEvents, Styled {
     /// After the text of a folded block's first line, in its last row.
     private func countPlace(_ head: Int) -> CGRect? {
         guard let layout = column, let doc, layout.shut[head] != nil else { return nil }
-        let shape = shapes.of(doc.new, false, head, layout.width), end = textLeft + CGFloat(shape.x(shape.units.count, inRow: shape.breaks.count - 1)) * painter.cell
+        let shape = shapes.of(doc.new, false, head, layout.width), end = lineLeft + CGFloat(shape.x(shape.units.count, inRow: shape.breaks.count - 1)) * painter.cell
         let width = CodePainter.width(countWords(head), font: Island.Text.small.font) + 12
         return CGRect(x: min(end + 8, bounds.width - width - 12), y: 2, width: width, height: row - 4)
     }
@@ -626,7 +718,8 @@ final class CodeView: NSView, PageEvents, Styled {
         ctx.fillPath()
         ctx.saveGState()
         ctx.translateBy(x: 0, y: y)
-        let w = CodePainter.words(ctx, count("%lld unchanged lines", lines.count), font: Island.Text.small.font, colour: look.dim, x: textLeft, height: h)
+        let t = threads(in: lines), said = [count("%lld unchanged lines", lines.count), t > 0 ? count("%lld threads", t) : nil].compactMap { $0 }.joined(separator: ", ")
+        let w = CodePainter.words(ctx, said, font: Island.Text.small.font, colour: look.dim, x: textLeft, height: h)
         // Where the lines after it are.
         if !last, let scope = doc.core.scope(line: UInt32(lines.upperBound)), Int(scope) < lines.upperBound {
             let s = doc.new.string(Int(scope)).trimmingCharacters(in: .whitespaces), x = textLeft + w + 14
@@ -708,7 +801,9 @@ final class CodeView: NSView, PageEvents, Styled {
         painter = CodePainter(size: Settings.codeSize)
         guard doc != nil else { return }
         Motion.still { recolour() }
-        if abs(CGFloat(column?.rows ?? 0) * row - scroll.height) > 0.5 || cells != column?.width { relayout() }
+        fits = [:]
+        placeBoxes()
+        if abs(CGFloat(column?.rows ?? 0) * row - scroll.height) > 0.5 || (state.wraps ? cells : .max) != column?.width || wide != scroll.wide { relayout() }
         for l in rows.values { l.setNeedsDisplay() }
         drawMarks()
     }
@@ -752,35 +847,102 @@ final class CodeView: NSView, PageEvents, Styled {
         }
     }
 
-    // ----- the box of a comment -----------------------------------------------------------------
+    // ----- boxes under the lines: threads, and a comment that is written ---------------------------
 
     private var boxWidth: CGFloat { min(bounds.width - textLeft - 8, Island.Page.column) }
 
-    /// What the box needs in the column: whole rows, with some air round it.
-    private var room: Layout.Box? {
-        guard let c = state.comment, bounds.width > 0 else { return nil }
-        return Layout.Box(isOld: c.at.old, line: Int(c.at.line), rows: Int(((box.fit(boxWidth) + 2 * Self.air) / row).rounded(.up)))
+    /// What the boxes need in the column: whole rows, with some air round
+    /// them. An answer stands under its thread.
+    private var rooms: [Layout.Box] {
+        guard bounds.width > 0, state.comment != nil || !state.threads.isEmpty else { return [] }
+        let rows = { (h: CGFloat) in Int(((h + 2 * Self.air) / self.row).rounded(.up)) }
+        var out = state.threads.map { Layout.Box(thread: $0.id, isOld: $0.at.old, line: Int($0.at.line), rows: rows(fit($0).height)) }
+        if let c = state.comment {
+            let own = Layout.Box(thread: nil, isOld: c.at.old, line: Int(c.at.line), rows: rows(box.fit(boxWidth)))
+            out.insert(own, at: c.reply.flatMap { id in out.firstIndex { $0.thread == id }.map { $0 + 1 } } ?? out.count)
+        }
+        return out
     }
     private static let air: CGFloat = 4
 
-    /// Where it is in the content; `nil`: its line is folded, or there is none.
-    private var boxFrame: CGRect? {
-        guard let layout = column, state.comment != nil, let i = layout.index(of: .box, 0) else { return nil }
-        return CGRect(x: textLeft - 10, y: CGFloat(layout.items[i].top) * row + Self.air, width: boxWidth, height: CGFloat(layout.items[i].rows) * row - 2 * Self.air)
+    private func fit(_ t: ThreadItem) -> ThreadBox.Fit {
+        let isAnswered = state.comment?.reply == t.id
+        if let f = fits[t.id], f.item == t, f.isAnswered == isAnswered, f.width == boxWidth, CACurrentMediaTime() - f.time < 60 { return f }
+        let f = ThreadBox.fit(t, isAnswered: isAnswered, width: boxWidth)
+        fits[t.id] = f
+        return f
     }
 
-    private func placeBox() {
-        if let f = boxFrame { box.frame = f.offsetBy(dx: 0, dy: scroll.above) }
+    /// Where a box is in the content; `nil`: its line is folded, or there is
+    /// none.
+    private func boxFrame(_ i: Int?) -> CGRect? {
+        guard let layout = column, let item = i.flatMap({ layout.boxItems[$0] }).map({ layout.items[$0] }) else { return nil }
+        return CGRect(x: textLeft - 10, y: CGFloat(item.top) * row + Self.air, width: boxWidth, height: CGFloat(item.rows) * row - 2 * Self.air)
+    }
+    private var boxFrame: CGRect? { state.comment == nil ? nil : boxFrame(column?.boxes.firstIndex { $0.thread == nil }) }
+
+    /// Puts them where their lines are; a thread gets its view when it comes
+    /// on the screen.
+    private func placeBoxes() {
+        if let f = boxFrame { box.frame = f.offsetBy(dx: scroll.aside, dy: scroll.above) }
+        guard let layout = column, !layout.boxes.isEmpty || !threads.isEmpty else { return }
+        var gone = threads
+        for (i, b) in layout.boxes.enumerated() {
+            guard let id = b.thread, let f = boxFrame(i), f.maxY > scroll.offset - row, f.minY < scroll.offset + scroll.view + row, let t = state.threads.first(where: { $0.id == id }) else { continue }
+            let v = gone.removeValue(forKey: id) ?? makeThread(id), fit = fit(t)
+            if v.fit?.time != fit.time { v.show(fit) }
+            // Rows are whole, and a thread isn't: what is left goes round it.
+            let spare = max(0, f.height - fit.height)
+            v.frame = NSRect(x: f.minX + scroll.aside, y: f.minY + scroll.above + (spare / 2).rounded(.down), width: f.width, height: f.height - spare)
+            v.isHidden = false
+        }
+        for v in gone.values where !v.isHidden { v.isHidden = true }
     }
 
-    /// It came, went or has another height: the line it is about stays.
-    private func fitBox() {
+    private func makeThread(_ id: String) -> ThreadBox {
+        let v = ThreadBox()
+        v.onToggle = { [weak self] in self?.hold(id) { $0.send(.toggleThread(thread: id)) } }
+        v.onReply = { [weak self] in self?.hold(id) { $0.onReply(id) } }
+        v.onKey = { [weak self] in self?.keyDown(with: $0) }
+        threads[id] = v
+        scroll.page.addSubview(v, positioned: .below, relativeTo: box)
+        return v
+    }
+
+    private func hold(_ thread: String, _ run: (CodeView) -> Void) {
+        holdThread = thread
+        run(self)
+    }
+
+    /// Something came, went or has another height. The line it is about stays
+    /// if the user is at it, else what is read.
+    private func fitBoxes() {
         guard let old = column, let doc else { return }
-        if room != old.box, let b = room ?? old.box {
-            let new = make(doc), key = RowKey(kind: b.isOld ? .old : .new, line: Int32(b.line)), top = scroll.offset
-            if let a = old.top(of: key), let to = new.top(of: key), (-row / 2..<scroll.view - row / 2).contains(CGFloat(a) * row - top) { change(to: new, (a, to)) } else { change(to: new, pin(old, new)) }
+        let next = rooms
+        if next != old.boxes {
+            let own = { (all: [Layout.Box]) in all.first { $0.thread == nil } }, mine = own(next) == own(old.boxes) ? nil : own(next) ?? own(old.boxes)
+            let new = make(doc), about = mine ?? next.first { $0.thread == holdThread && holdThread != nil }, top = scroll.offset
+            holdThread = nil
+            if let key = about.map({ RowKey(kind: $0.isOld ? .old : .new, line: Int32($0.line)) }), let a = old.top(of: key), let to = new.top(of: key), (-row / 2..<scroll.view - row / 2).contains(CGFloat(a) * row - top) {
+                change(to: new, (a, to))
+            } else {
+                change(to: new, pin(old, new))
+            }
+            // What is folded says how many threads are in it.
+            for (k, l) in rows where k.kind == .gap || k.kind == .new && new.shut[Int(k.line)] != nil { l.setNeedsDisplay() }
+        } else {
+            placeBoxes()
         }
         if box.hasFocus { seeBox() }
+    }
+
+    /// Threads that aren't resolved, on lines that are folded.
+    private func threads(in lines: Range<Int>) -> Int {
+        guard let doc else { return 0 }
+        return state.threads.count { t in
+            let line = Int(t.at.line)
+            return !t.isResolved && lines.contains(t.at.old ? doc.changes.first { $0.old.contains(line) }?.new.lowerBound ?? -1 : line)
+        }
     }
 
     /// All of it comes on the screen, by the shortest way.
@@ -799,6 +961,13 @@ final class CodeView: NSView, PageEvents, Styled {
         if isThere, state.comment?.id != was.comment?.id {
             box.focus()
             seeBox()
+        }
+        if was.threads != state.threads {
+            let known = Set(state.threads.map(\.id))
+            for (id, v) in threads where !known.contains(id) {
+                v.removeFromSuperview()
+                threads[id] = nil
+            }
         }
         let marks = was.marked.symmetricDifference(marked)
         guard !marks.isEmpty else { return }
@@ -845,8 +1014,8 @@ final class CodeView: NSView, PageEvents, Styled {
 
     private var pointer: NSPoint? {
         guard let window else { return nil }
-        let p = scroll.page.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        return scroll.page.visibleRect.contains(p) ? p : nil
+        let p = scroll.page.place(window.mouseLocationOutsideOfEventStream)
+        return scroll.page.visibleRect.contains(NSPoint(x: p.x + scroll.aside, y: p.y)) ? p : nil
     }
 
     private func item(at p: NSPoint) -> (Layout, Int)? {
@@ -860,13 +1029,13 @@ final class CodeView: NSView, PageEvents, Styled {
         var i = layout.index(atRow: min(r, layout.rows - 1))
         if layout.items[i].kind == .gap { i = min(i + 1, layout.items.count - 1) }
         // Under its line.
-        if layout.items[i].kind == .box { i -= 1 }
+        while i > 0, layout.items[i].kind == .box { i -= 1 }
         let item = layout.items[i], isOld = item.kind == .old, side = isOld ? doc.old : doc.new
         guard item.kind.isLine else { return nil }
         let shape = shapes.of(side, isOld, Int(item.line), layout.width)
         if r >= layout.rows { return Place(old: isOld, line: Int(item.line), unit: shape.units.count) }
         let part = min(max(r - Int(item.top), 0), shape.breaks.count - 1)
-        return Place(old: isOld, line: Int(item.line), unit: shape.unit(atX: Double((p.x - textLeft) / painter.cell), inRow: part))
+        return Place(old: isOld, line: Int(item.line), unit: shape.unit(atX: Double((max(p.x, textEdge) - lineLeft) / painter.cell), inRow: part))
     }
 
     private func order(_ a: Place) -> (Int, Int) { (column?.index(of: a.old ? .old : .new, a.line) ?? -1, a.unit) }
@@ -927,16 +1096,17 @@ final class CodeView: NSView, PageEvents, Styled {
         drawMarks()
         // Past the edge: on and on, the faster the farther.
         let y = p.y - scroll.contentView.bounds.minY, over = y < 0 ? y : max(0, y - scroll.view)
+        let aside = p.x < textLeft ? p.x - textLeft : max(0, p.x - bounds.width), goes = aside != 0 && scroll.wide > bounds.width
         drag?.invalidate()
         drag = nil
-        guard over != 0 else { return }
+        guard over != 0 || goes else { return }
         let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let window = self.window else { return }
                 let to = min(max(self.scroll.offset + over / 4, 0), self.scroll.limit)
-                self.scroll.place(height: self.height, offset: to)
+                self.scroll.place(height: self.height, offset: to, aside: self.scroll.aside + aside / 4)
                 self.scrolled()
-                if let at = self.place(at: self.scroll.page.convert(window.mouseLocationOutsideOfEventStream, from: nil)) { self.selection?.to = at }
+                if let at = self.place(at: self.scroll.page.place(window.mouseLocationOutsideOfEventStream)) { self.selection?.to = at }
                 self.drawMarks()
             }
         }
@@ -965,7 +1135,7 @@ final class CodeView: NSView, PageEvents, Styled {
         let i = layout.items[layout.index(atRow: r)], line = Int(i.line)
         guard i.kind == .new, doc.new.blocks.beginning(line) != nil else { return nil }
         if isBeside(p) { return line }
-        return r == Int(i.top + i.rows) - 1 && countPlace(line).map { $0.minX <= p.x && p.x <= $0.maxX } ?? false ? line : nil
+        return p.x >= textEdge && r == Int(i.top + i.rows) - 1 && countPlace(line).map { $0.minX <= p.x && p.x <= $0.maxX } ?? false ? line : nil
     }
 
     private func isBeside(_ p: NSPoint) -> Bool { p.x >= numbersRight + 4 && p.x < textLeft - 1 }
@@ -973,9 +1143,14 @@ final class CodeView: NSView, PageEvents, Styled {
     func moved(at p: NSPoint?) {
         var p = p
         // It is on the page, and the pointer isn't over the code there.
-        if let at = p, !box.isHidden, box.frame.contains(at) {
-            box.point(at: at)
-            p = nil
+        if let at = p.map({ NSPoint(x: $0.x + scroll.aside, y: $0.y) }) {
+            if !box.isHidden, box.frame.contains(at) {
+                box.point(at: at)
+                p = nil
+            } else if let t = threads.values.first(where: { !$0.isHidden && $0.frame.contains(at) }) {
+                t.point(at: at)
+                p = nil
+            }
         }
         var key: RowKey?, side: Int?
         let line = p.flatMap(commented(at:)), atPlus = p.flatMap(plus(at:)) != nil
@@ -1061,7 +1236,7 @@ final class CodeView: NSView, PageEvents, Styled {
                 guard isIn || found != nil else { continue }
                 let shape = shapes.of(isOld ? doc.old : doc.new, isOld, line, layout.width), part = Int(key.part), range = shape.units(ofRow: part)
                 let rect = { [self] (a: Int, b: Int, more: CGFloat) in
-                    CGRect(x: textLeft + CGFloat(shape.x(a, inRow: part)) * painter.cell, y: CGFloat(r) * row, width: CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell + more, height: row)
+                    CGRect(x: lineLeft + CGFloat(shape.x(a, inRow: part)) * painter.cell, y: CGFloat(r) * row, width: CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell + more, height: row)
                 }
                 for m in found ?? [] {
                     let a = max(matches[m].start, range.lowerBound), b = min(matches[m].start + matches[m].length, range.upperBound)
@@ -1072,6 +1247,10 @@ final class CodeView: NSView, PageEvents, Styled {
                     if a <= b, !(a == b && end <= range.upperBound) { rects.append((rect(a, b, end > shape.units.count && part == shape.breaks.count - 1 ? painter.cell / 2 : 0), look.selection, 0)) }
                 }
             }
+        }
+        if scroll.aside > 0 {
+            let seen = CGRect(x: textEdge, y: -.greatestFiniteMagnitude / 2, width: bounds.width - textEdge, height: .greatestFiniteMagnitude)
+            rects = rects.compactMap { r in r.0.intersects(seen) ? (r.0.intersection(seen), r.1, r.2) : nil }
         }
         Motion.still {
             let have = marks.sublayers ?? []
@@ -1094,6 +1273,9 @@ final class CodeView: NSView, PageEvents, Styled {
         guard let top = layout.top(of: RowKey(kind: .new, line: Int32(line))) else { return }
         let y = CGFloat(top) * row, now = scroll.settled
         if y < now + 2 * row || y > now + scroll.view - 4 * row { hand(y - (scroll.view * 0.35).rounded()) }
+        if !state.wraps, let x = extent(line, matches[i].start, matches[i].start + matches[i].length), x.lowerBound < scroll.settledAside || x.upperBound > scroll.settledAside + textWidth {
+            scroll.glide(aside: x.upperBound > textWidth ? x.lowerBound - textWidth / 4 : 0)
+        }
     }
 
     override func accessibilityValue() -> Any? {

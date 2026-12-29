@@ -70,6 +70,8 @@ pub enum GitOp {
     /// Where a line on the screen is in a merge request, in the newest of
     /// `versions` that is here.
     Spot { versions: Vec<Version>, at: Where },
+    /// The other way round: where lines of a merge request are in a document.
+    Seats { doc: Arc<Doc>, spots: Vec<Spot> },
 }
 
 #[derive(Debug)]
@@ -83,6 +85,8 @@ pub enum GitOutput {
     Remotes(Vec<Remote>),
     Placed(Result<Placed, PlaceError>),
     Spot(Result<Spot, SpotError>),
+    /// One for each that was asked for.
+    Seats(Vec<Seat>),
 }
 
 impl Operation for GitOp {
@@ -119,6 +123,16 @@ pub struct Spot {
     pub new_path: String,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
+}
+
+/// The line of a document a thread is under.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seat {
+    /// It is one of the old text.
+    pub old: bool,
+    pub line: u32,
+    /// The very line isn't there: this is the closest one.
+    pub moved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

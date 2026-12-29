@@ -1,0 +1,126 @@
+# Long lines, broken and whole: the text goes sideways, everything else on the
+# screen stays.
+open $SHOP
+light light
+run mkdir ../guide && cd ../guide && git init -q -b main && python3 -c 'open("guide.md", "w").write("# Guide\n\n" + "\n\n".join(" ".join(f"word{p}x{i}" for i in range(120)) for p in range(14)) + "\n"); open("short.md", "w").write("one\n")' && git add -A && git -c user.name=Ann -c user.email=ann@example.com commit -qm "The guide" && git switch -qc more && python3 -c 's = open("guide.md").read(); open("guide.md", "w").write(s.replace("word2x90 ", "another word ").replace("word9x3 ", "third ") + "\n| Name | What it is |\n| --- | --- |\n| card | " + "a card " * 40 + "|\n"); open("short.md", "w").write("two\n")'
+open $SHOP/../guide
+until changed 2
+key return
+wait
+expect path guide.md
+expect wraps true
+expect offset 338
+# Broken lines have nothing at the side.
+key right
+aside 700 400 40 3
+wait
+expect aside 0
+# Less is left, and it begins at the top.
+key w
+wait
+expect wraps false
+expect offset 0
+expect current 0
+shot wide-whole
+key right
+wait
+expect aside 64
+aside 700 400 40 10
+wait
+expect aside 464
+expect offset 0
+shot wide-aside
+# What is under the pointer is what is seen there.
+click 400 97 2
+wait
+expect selected word0x8
+key cmd+c
+# A step shows what has changed, wherever in the line it is.
+key j
+wait
+expect current 1
+expect aside 0
+key k
+wait
+expect current 0
+expect aside 6223
+shot wide-word
+click 580 177 2
+wait
+expect selected another
+# So does the search, there and back.
+do find:
+wait
+type word3x2
+wait
+expect aside 0
+# The next one is word3x20.
+key return
+wait
+expect aside 1160
+key esc
+wait
+do find:
+wait
+type word13x119
+wait
+key return
+wait
+expect aside 8892
+shot wide-found
+key esc
+wait
+key cmd+left
+wait
+expect aside 0
+key cmd+right
+wait
+expect aside 8892
+# Back to the very place where they were made whole, whatever was looked at
+# to the side.
+key w
+wait
+expect wraps true
+expect aside 0
+key w
+wait
+aside 700 400 40 5
+key w
+wait
+expect offset 338
+# Each file has its own; where all is seen there is nothing to change.
+key w
+wait
+key ]
+wait
+expect path short.md
+expect wraps true
+cannot toggleWrap:
+key [
+wait
+expect path guide.md
+expect wraps false
+expect aside 0
+do toggleWrap: Wrap Long Lines
+wait
+expect wraps true
+do toggleWrap: Don’t Wrap Long Lines
+wait
+# The agent goes on writing, the line stays under the eyes.
+aside 700 400 40 5
+wait
+run python3 -c 's = open("guide.md").read(); open("guide.md", "w").write(s.replace("# Guide\n", "# Guide\n\nNew here.\n"))'
+until current 1
+wait
+expect aside 200
+expect selected
+# A wider text is not wider than the window: the smallest one.
+size 480 400
+wait
+buttons
+shot wide-small
+size 1180 780
+wait
+again
+until path guide.md
+expect wraps false

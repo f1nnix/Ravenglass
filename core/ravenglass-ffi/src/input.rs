@@ -25,6 +25,7 @@ pub enum Input {
     ToggleOld { change: Option<u32> },
     ToggleOldAll,
     SetFold { fold: bool },
+    SetWrap { wrap: bool },
     OpenGap { change: u32 },
     ToggleBlock { line: Option<u32>, sight: Sight },
     ToggleBlocks,
@@ -49,6 +50,9 @@ pub enum Input {
     TypeComment { text: String },
     SendComment,
     CloseComment,
+    Reply { thread: String },
+    ToggleThread { thread: String },
+    Watched { seen: bool },
 }
 
 /// An account at GitLab, without its token.
@@ -79,6 +83,7 @@ impl From<Input> for Event {
             I::ToggleOld { change } => Event::ToggleOld(change),
             I::ToggleOldAll => Event::ToggleOldAll,
             I::SetFold { fold } => Event::SetFold(fold),
+            I::SetWrap { wrap } => Event::SetWrap(wrap),
             I::OpenGap { change } => Event::OpenGap(change),
             I::ToggleBlock { line, sight } => Event::ToggleBlock { line, seen: sight.into() },
             I::ToggleBlocks => Event::ToggleBlocks,
@@ -103,6 +108,9 @@ impl From<Input> for Event {
             I::TypeComment { text } => Event::TypeComment(text),
             I::SendComment => Event::SendComment,
             I::CloseComment => Event::CloseComment,
+            I::Reply { thread } => Event::Reply(thread),
+            I::ToggleThread { thread } => Event::ToggleThread(thread),
+            I::Watched { seen } => Event::Watched(seen),
         }
     }
 }

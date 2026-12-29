@@ -11,13 +11,15 @@ struct TreeRow: Equatable {
     var isFolder, isOpen, isChanged, isRead, isAgain, isPicked: Bool
     var status: FileStatus?
     var added, removed: Int
+    /// Threads that aren't resolved; a comment that isn't sent.
+    var threads = 0, isWritten = false
 
     /// `ravenglass_ffi::packed::rows`
     static func read(_ data: Data) -> [TreeRow] {
         guard data.count >= 4 else { return [] }
-        let n = Int(data.prefix(4).numbers[0]), head = data.dropFirst(4).prefix(n * 28).numbers, text = data.startIndex + 4 + n * 28
+        let n = Int(data.prefix(4).numbers[0]), head = data.dropFirst(4).prefix(n * 32).numbers, text = data.startIndex + 4 + n * 32
         return (0..<n).map { i in
-            let v = head[i * 7..<i * 7 + 7].map(Int.init), flags = v[6]
+            let v = head[i * 8..<i * 8 + 8].map(Int.init), flags = v[6]
             let path = data[text + v[0]..<text + v[0] + v[1]]
             let status: FileStatus? = switch flags >> 8 {
             case 1: .added
@@ -29,7 +31,7 @@ struct TreeRow: Equatable {
             return TreeRow(
                 path: String(decoding: path, as: UTF8.self), name: String(decoding: path.suffix(v[2]), as: UTF8.self), depth: v[3],
                 isFolder: flags & 1 != 0, isOpen: flags & 2 != 0, isChanged: flags & 4 != 0, isRead: flags & 8 != 0, isAgain: flags & 16 != 0, isPicked: flags & 32 != 0,
-                status: status, added: v[4], removed: v[5])
+                status: status, added: v[4], removed: v[5], threads: v[7], isWritten: flags & 64 != 0)
         }
     }
 }
@@ -274,6 +276,11 @@ final class TreeView: NSView, PageEvents, Styled {
                     right -= CodePainter.words(ctx, (r.added + r.removed).formatted(), font: Island.Text.number.font, colour: look.faint, x: right, height: h, right: true) + 8
                 }
             }
+            if r.threads > 0 || r.isWritten {
+                if r.threads > 1 { right -= CodePainter.words(ctx, r.threads.formatted(), font: Island.Text.number.font, colour: look.dim, x: right, height: h, right: true) + 3 }
+                Symbols.draw(ctx, "text.bubble", size: Island.Icon.small, colour: r.isWritten ? look.accent : look.dim, middle: CGPoint(x: right - 6, y: h / 2))
+                right -= 20
+            }
             let x = Island.Row.label + shift
             CodePainter.words(ctx, r.name, font: Island.Text.row.font, colour: r.isRead || r.status == .deleted ? look.dim : look.text, x: x, height: h, room: right - x, middle: !r.isFolder, strike: r.status == .deleted)
         }
@@ -332,7 +339,7 @@ final class TreeView: NSView, PageEvents, Styled {
         hover = path
         scroll.page.toolTip = i.map { i in
             let r = rows[i], size = Words.size(r.added, r.removed)
-            return [r.path, size.isEmpty ? nil : size, r.isAgain ? tr("Changed since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
+            return [r.path, size.isEmpty ? nil : size, r.threads > 0 ? count("%lld threads", r.threads) : nil, r.isWritten ? tr("A comment isn’t sent") : nil, r.isAgain ? tr("New since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
         }
     }
 
@@ -346,7 +353,7 @@ final class TreeView: NSView, PageEvents, Styled {
             e.press = { [weak self] in self?.onPick(r) }
             e.setAccessibilityRole(.row)
             e.setAccessibilityParent(self)
-            let state = r.isFolder ? tr("Folder") : r.isRead ? tr("Read") : r.isAgain ? tr("Changed since you read it") : r.isChanged ? tr("Changed") : tr("Not changed")
+            let state = r.isFolder ? tr("Folder") : r.isRead ? tr("Read") : r.isAgain ? tr("New since you read it") : r.isChanged ? tr("Changed") : tr("Not changed")
             e.setAccessibilityLabel("\(r.name), \(state)")
             e.setAccessibilitySelected(r.isPicked)
             e.setAccessibilityFrameInParentSpace(NSRect(x: 0, y: bounds.height - (CGFloat(i + 1) * row - scroll.offset), width: bounds.width, height: row))

@@ -81,3 +81,21 @@ theme pine
 shot comment-low
 size 640 440
 buttons
+# Whole lines go to the side under it; it stays where it can be read.
+key esc
+key w
+wait
+aside 500 300 20 6
+wait
+expect aside 120
+point 500 217
+key c
+wait
+expect comment-at 11
+expect writing true
+buttons
+shot comment-aside
+click 420 260
+wait
+expect writing true
+expect comment-at 11

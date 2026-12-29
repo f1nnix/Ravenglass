@@ -407,5 +407,46 @@ fn a_comment_is_sent_from_the_folder_of_the_request() {
     there.until("it is sent", |v| v.toast.is_some_and(|t| t.1 == Toast::Commented) && v.open.as_ref().is_some_and(|o| o.comment.is_none()));
     let sent = w.gitlab.1.lock().clone();
     assert_eq!(sent.len(), 1);
+    // It is there from now on, at its line, whoever wrote it.
+    let position = format!(r#"{{"base_sha":"{base}","start_sha":"{base}","head_sha":"{head}","old_path":"a.rs","new_path":"a.rs","position_type":"text","old_line":null,"new_line":2}}"#);
+    let note = |id: u32, user: &str, text: &str| format!(r#"{{"id":{id},"body":"{text}","author":{{"name":"{user}","username":"{user}"}},"created_at":"2026-12-01T10:00:00Z","system":false,"resolvable":true,"resolved":false,"position":{position}}}"#);
+    w.say("projects/shop%2Fweb/merge_requests/1/discussions", 200, &format!(r#"[{{"id":"t1","notes":[{},{}]}}]"#, note(1, "ann", "Why?"), note(2, "bea", "Because")));
+    there.runtime.send(Event::Refresh);
+    let v = there.until("the thread", |v| v.open.as_ref().is_some_and(|o| !o.threads.is_empty()));
+    let t = &v.open.unwrap().threads[0];
+    assert_eq!((t.old, t.line, t.moved, t.notes.len(), &*t.notes[1].text), (false, 1, false, 2, "Because"));
     assert!(sent[0].contains(r#""new_line":2"#) && sent[0].contains(&head) && !sent[0].contains("old_line"), "{sent:?}");
+}
+
+#[test]
+fn a_thread_is_at_its_line_whatever_was_written_since() {
+    let r = Repository::new(&[("a.rs", "1\n2\n3\n4\n5\n6\n"), ("gone.rs", "x\ny\n"), ("was.rs", "a\nb\nc\nd\n")]);
+    let base = r.git("rev-parse HEAD");
+    r.git("switch -qc cards");
+    r.git("rm -q gone.rs");
+    r.git("mv was.rs now.rs");
+    let first = r.commit("first", &[("a.rs", "1\ntwo\nmore\n3\n5\n6\n"), ("now.rs", "a\nb\nC\nd\n")]);
+    r.commit("second", &[("a.rs", "0\n1\ntwo!\nmore\n3\n5\n6\n")]);
+    r.write("a.rs", "0\n00\n1\ntwo!\nmore\n3\n5\n6\n");
+    let git = ravenglass_runtime::git::Git::open(r.at.to_str().unwrap()).unwrap().0;
+    let list = r.list(Point::Rev(base.clone()), Point::Now);
+    let seat = |head: &str, paths: (&str, &str), old_line: Option<u32>, new_line: Option<u32>| {
+        let change = list.changes.iter().find(|c| *c.path == *paths.1).expect("a changed file").clone();
+        let doc = git.load(&Wanted { path: change.path.clone(), change: Some(change), before: None }).doc;
+        let version = Version { head: head.into(), base: base.clone(), start: base.clone() };
+        let s = git.seats(&doc, &[Spot { version, old_path: paths.0.into(), new_path: paths.1.into(), old_line, new_line }])[0];
+        (s.old, s.line, s.moved)
+    };
+    let a = |old, new| seat(&first, ("a.rs", "a.rs"), old, new);
+    // "3" and "more" are lower now; "two" was written anew in its place.
+    assert_eq!([a(Some(3), Some(4)), a(None, Some(3)), a(None, Some(2))], [(false, 5, false), (false, 4, false), (false, 3, true)]);
+    // Taken away: at the old line; and one that is there after all.
+    assert_eq!([a(Some(4), None), a(Some(2), None), a(Some(5), None)], [(true, 3, false), (true, 1, false), (false, 6, false)]);
+    assert_eq!(seat(&first, ("was.rs", "now.rs"), None, Some(3)), (false, 2, false));
+    assert_eq!(seat(&first, ("gone.rs", "gone.rs"), Some(2), None), (true, 1, false));
+    // A version that isn't here, a line there never was, and a whole file.
+    let nobody = "f".repeat(40);
+    assert_eq!([seat(&nobody, ("a.rs", "a.rs"), None, Some(2)), seat(&nobody, ("a.rs", "a.rs"), None, Some(99)), a(None, Some(99)), a(None, None)], [(false, 1, true), (false, 7, true), (false, 7, true), (false, 0, false)]);
+    // Said of a file that was deleted later.
+    assert_eq!(seat(&first, ("gone.rs", "gone.rs"), None, Some(1)), (true, 0, true));
 }

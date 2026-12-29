@@ -90,13 +90,17 @@ final class Side {
 
     init(_ d: Document, old: Bool) {
         bytes = d.text(old: old)
-        lines = d.lines(old: old).numbers
+        let numbers = d.lines(old: old).numbers
+        lines = numbers
+        longest = Int(stride(from: 2, to: numbers.count, by: 3).reduce(0) { max($0, numbers[$1]) })
         colours = Marks(d.colours(old: old))
         words = Marks(d.words(old: old))
         blocks = Blocks(d.blocks(old: old))
     }
 
     var count: Int { lines.count / 3 }
+    /// The width of the longest line, in cells.
+    let longest: Int
     /// Width in cells.
     func cells(_ line: Int) -> Int { Int(lines[line * 3 + 2]) }
 
@@ -133,6 +137,9 @@ final class Doc {
         isNew = status == .added
         isGone = new.count == 0 && old.count > 0
     }
+
+    /// The width of the longest line, in cells.
+    var longest: Int { max(old.longest, new.longest) }
 
     /// The change a line belongs to, or the first one after it.
     func change(at line: Int) -> Int {

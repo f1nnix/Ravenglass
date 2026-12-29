@@ -48,6 +48,25 @@ impl Drop for Scratch {
     }
 }
 
+/// A copy of the index, gone when it isn't needed. Its lock is there already,
+/// so git reads it and leaves it as it is.
+struct Index(PathBuf);
+
+impl Index {
+    /// Where git looks for it.
+    fn lock(&self) -> PathBuf {
+        self.0.with_extension("lock")
+    }
+}
+
+impl Drop for Index {
+    fn drop(&mut self) {
+        for file in [self.lock(), self.0.clone()] {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
 /// The git to use. Apple's `/usr/bin/git` only looks for the real one, which
 /// takes longer than most of our questions, so that one comes last.
 pub(crate) fn program() -> Option<&'static PathBuf> {
@@ -84,6 +103,11 @@ fn with_options(mut c: Command, at: &Path) -> Command {
 pub struct Failed(pub String);
 
 pub type Answer<T> = Result<T, Failed>;
+
+fn bytes(c: &mut Command) -> Answer<Vec<u8>> {
+    let out = c.output().map_err(|e| Failed(e.to_string()))?;
+    if out.status.success() { Ok(out.stdout) } else { Err(Failed(text(&out.stderr))) }
+}
 
 pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim_end_matches('\n').to_string()
@@ -152,8 +176,37 @@ impl Git {
     }
 
     pub(crate) fn bytes(&self, args: &[&str]) -> Answer<Vec<u8>> {
-        let out = self.command().args(args).output().map_err(|e| Failed(e.to_string()))?;
-        if out.status.success() { Ok(out.stdout) } else { Err(Failed(text(&out.stderr))) }
+        bytes(self.command().args(args))
+    }
+
+    /// For `git diff` with the files on the disk. If one of them has a new
+    /// time and nothing else, git writes that into the index, whatever it is
+    /// told about locks, and nobody else can write there meanwhile.
+    pub(crate) fn bytes_without_writing(&self, args: &[&str]) -> Answer<Vec<u8>> {
+        let index = self.copy_of_index().map_err(|e| Failed(format!("the index can't be copied: {e}")))?;
+        bytes(self.command().env("GIT_INDEX_FILE", &index.0).args(args))
+    }
+
+    fn copy_of_index(&self) -> std::io::Result<Index> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let own = self.git_dir.join("index");
+        let copy = Index(self.scratch.0.join(format!("index{}", NEXT.fetch_add(1, Ordering::Relaxed))));
+        std::fs::File::create(copy.lock())?;
+        // Git looks into a file that changed in the second the index was
+        // written, so the copy has to be as old. The time is asked for first:
+        // if there is a new index by then, git looks into more, not into less.
+        match std::fs::metadata(&own).and_then(|m| m.modified()) {
+            Ok(time) => {
+                // `fs::copy` would clone it, and the system tells the watcher of
+                // a file that was cloned: the list would be asked for forever.
+                std::fs::write(&copy.0, std::fs::read(&own)?)?;
+                std::fs::File::open(&copy.0)?.set_modified(time)?;
+            }
+            // Nothing was ever added: to git that is an empty one.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(copy)
     }
 
     pub(crate) fn ask(&self, args: &[&str]) -> Answer<String> {

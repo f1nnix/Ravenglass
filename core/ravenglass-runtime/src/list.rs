@@ -36,7 +36,7 @@ impl Git {
         diff.extend(target);
         diff.push("--");
         let (raw, others, all, lost_files, repo, commits, about) = std::thread::scope(|s| {
-            let raw = s.spawn(|| self.bytes(&diff));
+            let raw = s.spawn(|| if target.is_none() { self.bytes_without_writing(&diff) } else { self.bytes(&diff) });
             let others = s.spawn(|| if target.is_none() { self.bytes(&["ls-files", "-o", "--exclude-standard", "-z"]) } else { Ok(vec![]) });
             let all = s.spawn(|| match target {
                 None => self.bytes(&["ls-files", "-z"]),

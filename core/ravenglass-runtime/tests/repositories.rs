@@ -170,6 +170,50 @@ fn inside(at: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     out
 }
 
+/// Git here looks at whole seconds, so a time has to be far from another.
+fn an_hour_ago(r: &Repository, path: &str) {
+    let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::File::options().write(true).open(r.at.join(path)).unwrap().set_modified(then).unwrap();
+}
+
+#[test]
+fn a_file_with_only_a_new_time_is_not_a_change_and_git_is_not_told() {
+    let r = Repository::new(&[("a.rs", TEN), ("b.rs", TEN), ("c.rs", TEN)]);
+    r.write("a.rs", "changed\n");
+    r.write("b.rs", TEN);
+    an_hour_ago(&r, "b.rs");
+    // Of another worktree git has the index elsewhere.
+    r.git("worktree add -q -b agent ../agent");
+    let there = Repository { _keep: tempfile::tempdir().unwrap(), at: r.at.parent().unwrap().join("agent") };
+    there.write("c.rs", TEN);
+    an_hour_ago(&there, "c.rs");
+    // Nobody's hook hears of it either.
+    let hook = r.at.join(".git/hooks/post-index-change");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", r.at.parent().unwrap().join("hooked").display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let before = inside(&r.at);
+    assert_eq!(r.changes(Point::Head, Point::Now), ["M a.rs"]);
+    assert_eq!(there.changes(Point::Head, Point::Now), [] as [&str; 0]);
+    assert!(inside(&r.at) == before, "the repository was written to");
+    assert!(!r.at.parent().unwrap().join("hooked").exists());
+}
+
+#[test]
+fn a_change_as_old_as_the_index_is_seen() {
+    let r = Repository::new(&[("a.rs", "1\n")]);
+    r.git("config core.trustctime false");
+    an_hour_ago(&r, "a.rs");
+    r.git("add a.rs");
+    r.git("update-index --refresh");
+    // As long as it was, and of the same second: only the time of the index
+    // tells git that it has to look into the file.
+    r.write("a.rs", "2\n");
+    an_hour_ago(&r, "a.rs");
+    an_hour_ago(&r, ".git/index");
+    assert_eq!(r.changes(Point::Head, Point::Now), ["M a.rs"]);
+}
+
 #[test]
 fn a_review_follows_the_agent_and_touches_nothing() {
     let r = Repository::new(&[("a.rs", TEN), ("b.rs", TEN), ("m.rs", TEN), (".gitignore", "build/\n")]);
@@ -179,8 +223,9 @@ fn a_review_follows_the_agent_and_touches_nothing() {
     r.commit("theirs", &[("m.rs", "theirs\n")]);
     r.git("switch -q fix");
     r.git("merge -q --no-edit main");
-    // Files whose times git hasn't seen: it would like to refresh its index.
+    // A file whose time git hasn't seen: it would like to refresh its index.
     r.write("m.rs", "theirs\n");
+    an_hour_ago(&r, "m.rs");
     let before = inside(&r.at);
     let app = App::open(&r);
     app.until("a proposal", |v| v.phase == Phase::Proposal && v.changed == 1 && !v.loading);

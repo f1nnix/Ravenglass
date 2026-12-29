@@ -1,6 +1,7 @@
-// The box a comment on a line is written in. It stands in the column of the
-// code, under its line, and makes room for itself there, so it covers
-// nothing. What is in it is the core's: here it is only typed.
+// The box a comment is written in. It stands in the column of the code,
+// under its line, or on the page of the merge request, and makes room for
+// itself there, so it covers nothing. What is in it is the core's: here it
+// is only typed.
 
 import AppKit
 import Islands
@@ -70,8 +71,8 @@ final class CommentBox: NSView, Styled {
     var hinted: String { hint.isHidden ? "" : hint.stringValue }
     var says: String { note.stringValue }
 
-    /// `thread`: the one it answers in.
-    func show(_ c: CommentItem, thread: ThreadItem?) {
+    /// `thread`: the one it answers in. `isOnPage`: it isn't about a line.
+    func show(_ c: CommentItem, thread: ThreadItem?, isOnPage: Bool = false) {
         let was = item
         item = c
         if was?.id != c.id {
@@ -79,7 +80,7 @@ final class CommentBox: NSView, Styled {
             text.undoManager?.removeAllActions()
             text.setSelectedRange(NSRange(location: (c.text as NSString).length, length: 0))
         }
-        hint.stringValue = c.edits != nil ? tr("Change the comment") : c.reply != nil ? c.user.isEmpty ? tr("Reply") : tr("Reply as %@", c.user) : c.user.isEmpty ? tr("Comment") : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
+        hint.stringValue = c.edits != nil ? tr("Change the comment") : c.reply != nil ? c.user.isEmpty ? tr("Reply") : tr("Reply as %@", c.user) : c.user.isEmpty ? tr("Comment") : isOnPage ? tr("Comment as %@", c.user) : tr(c.at.old ? "Comment on old line %lld as %@" : "Comment on line %lld as %@", Int(c.at.line) + 1, c.user)
         text.setAccessibilityLabel(hint.stringValue)
         text.isEditable = !c.isSending
         note.stringValue = c.isSending ? tr(other == .reallyDelete ? "Deleting…" : "Sending…") : c.trouble.map(RangeWords.trouble) ?? ""

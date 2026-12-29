@@ -139,7 +139,7 @@ fn json(state: &str, base: &str) -> String {
 }
 
 fn changes(v: &ViewModel) -> Vec<String> {
-    v.rows.iter().filter(|r| !r.folder).map(|r| r.path.to_string()).collect()
+    v.rows.iter().filter(|r| !r.folder && !r.path.is_empty()).map(|r| r.path.to_string()).collect()
 }
 
 #[test]

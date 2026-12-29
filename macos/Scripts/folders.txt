@@ -1,0 +1,95 @@
+# Folders of the list: all of them close and open at once, and all that is in
+# one is read at once.
+open $SHOP
+key return
+until stage review
+until path Sources/Billing/DiscountRule.swift
+wait
+light light
+buttons
+shot folders
+# One button for all of them; it says what it does next.
+hold
+press Collapse all folders
+until rows 2
+expect files
+expect path Sources/Billing/DiscountRule.swift
+held code
+buttons
+shot folders-closed
+press Expand all folders
+until rows 9
+expect files Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+held tree
+key e
+until rows 2
+do toggleFolders: Expand All Folders
+until rows 9
+expect files Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+# With only what is closed in the list, the next file still opens its own.
+key e
+until rows 2
+key ]
+wait
+expect path Sources/Billing/Invoice.swift
+expect files Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift
+key e
+until rows 2
+key e
+until rows 9
+# The menu of a folder: what is below it is read, the rest isn't. The file
+# that is open stays, though it leaves the list.
+hold
+menu 100 144
+expect menu Mark the Folder as Read, Copy the Path, Open in Another Program, Show in Finder
+pick Mark the Folder as Read
+until read 3
+expect toast 3 files are marked as read
+expect files Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+expect path Sources/Billing/Invoice.swift
+held code
+shot folders-read
+menu 100 144
+pick Mark the Folder as Read
+until read 4
+expect toast 1 file is marked as read
+expect files Tests/OrderFlowTests.swift
+key shift+r
+until rows 9
+light dark
+shot folders-shown
+light light
+menu 100 116
+expect menu Mark the Folder as Not Read, Copy the Path, Open in Another Program, Show in Finder
+pick Mark the Folder as Not Read
+until read 0
+expect toast 4 files are marked as not read
+# The folder of the open file, by the key and in the menu.
+key alt+r
+until read 3
+do toggleFolderRead: Mark the Folder as Not Read
+until read 0
+do toggleFolderRead: Mark the Folder as Read
+until read 3
+key shift+r
+wait
+expect files Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+# What the agent changes in a folder that was read has to be read.
+run echo "// more" >> Sources/Billing/DiscountRule.swift
+until read 2
+expect files Sources/Billing/DiscountRule.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+# A folder where nothing changed has nothing to read.
+key a
+wait
+menu 100 116
+expect menu Copy the Path, Open in Another Program, Show in Finder
+# The dots: what can be done with all of it.
+press Show more actions
+expect menu Choose What to Review…, Open in Another Program, Show in Finder
+pick Choose What to Review…
+expect palette points
+key esc
+# In a narrow list everything still has room.
+size 640 440
+buttons
+shot folders-narrow

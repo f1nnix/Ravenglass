@@ -23,12 +23,14 @@ Open a repository and agree to what it proposes: everything since the branch lef
 - **Long lines.** They are broken to fit the window. `W` leaves them whole in this file, as you may want to read a table in Markdown, a log or data: the text then goes sideways, and its numbers stay. The file remembers it.
 - **It keeps up.** While the agent writes, the list and the file change by themselves, and the line you read stays where it is. A file that changes after you have read it has to be read again.
 - **What you have read is out of the way.** It leaves the list, and so does a folder with nothing else in it: what you see is what is left. `⇧R` brings it back.
+- **Folders.** A right click on a folder marks all that is in it as read: the tests, say, if you don't read them. `E` closes all folders of the list, and opens them again.
 - **It remembers.** Close it and open it again: the same review, the same place.
 - **From what to what.** `⌘R` asks one question: the whole branch, what isn't committed, the last commits, or any two points.
 - **Merge requests.** `⇧⌘M` lists those of your GitLab, your own server or gitlab.com: the ones that wait for your review first. The one you choose opens in a folder of its own, a worktree beside your repository, and is read like everything else. What you were doing stays as it was.
 - **Comments.** In a merge request, the number of the line under the pointer gives way to a plus: write there, and the comment goes to that line in GitLab, in your name. `C` does the same from the keyboard. What you haven't sent yet is kept at its line.
 - **Threads.** What was said at GitLab stands under its line. You can answer there, resolve a thread or open it again, and change or delete what you wrote. It keeps up by itself: new answers come while you read, and a file you have read comes back to the list when somebody answers in it. If the code has changed since, a thread stays at the line that took the place of its own. A resolved one is folded into a row, and a bubble in the list marks the files with open ones.
-- **Approval.** When everything is read, the list offers to approve the merge request; the thumb under the list does it at any time, and takes it back. What is approved is the version you have read: if there is a newer one, you are told so.
+- **Discussion.** The first row of a merge request's list is a page of its own: what its author wrote about it, and what was said about all of it rather than about a line. You can write and answer there too. A dot in the list says there is something new. `D` opens it.
+- **Approval.** The three dots beside the name of the merge request have it, and take it back. What is approved is the version you have read: if there is a newer one, you are told so.
 - **It only reads.** Nothing in your files, branches and commits is ever written. The one thing it adds is what you asked for: the commits of a merge request, and its worktree. What it sends to GitLab is what you press: a comment, a resolved thread, an approval.
 
 <p align="center">
@@ -47,13 +49,16 @@ Open a repository and agree to what it proposes: everything since the branch lef
 | `]`, `[` | The next file, the previous one |
 | `↩` | Read; on to the next one that isn't |
 | `R` | Read, or not |
+| `⌥R` | All that changed in the folder of this file is read, or not |
 | `⇧R` | Show or hide the files that were read |
 | `O`, `⇧O` | The old code of this change, of all |
 | `Z`, `⇧Z` | Fold the block, or all of them; again to unfold |
 | `F` | Only the changes, or whole files |
 | `W` | Leave long lines whole in this file, or break them; `←`, `→` go sideways |
 | `A` | Show or hide the files that didn't change |
-| `C` | Comment on the line, in a merge request; `⌘↩` sends it, `⇧⌘↩` in an answer also resolves the thread, `Esc` puts it away |
+| `E` | Close all folders of the list, or open them |
+| `D` | The discussion of a merge request |
+| `C` | Comment on the line, or in the discussion on the whole merge request; `⌘↩` sends it, `⇧⌘↩` in an answer also resolves the thread, `Esc` puts it away |
 | `⌘R` | From what to what |
 | `⇧⌘M` | Open a merge request |
 | `⌘P` | A file or a command |
@@ -67,7 +72,7 @@ The first `⇧⌘M` asks for the address of your GitLab and an access token with
 
 The list has what is open in the project of the folder you are in, what you are asked to review, and what is yours. A pasted link works too, also for a request that is already merged. The first request of a project asks whether you have a copy of it on this Mac. If you do, choose its folder: the request goes into `<your folder>.worktrees/mr-<number>`. If you don't, Ravenglass fetches the project into `~/Library/Application Support/Ravenglass/projects` and puts the request there. Either way it uses your own Git settings, and doesn't ask again. A project you have already opened is known without the question. **Get the Latest Version** in the Review menu brings what was pushed since; what you have read and hasn't changed stays read. It doesn't touch a worktree where you changed something.
 
-Threads are asked for when a request is opened, when you come back to the program, and every half a minute while its window can be seen. Comments that aren't about a file are in the browser: **Open the Merge Request in the Browser** in the same menu.
+Threads are asked for when a request is opened, when you come back to the program, and every half a minute while its window can be seen. Pictures in a description or a comment open in the browser.
 
 A worktree you don't need any more goes with `git worktree remove`.
 

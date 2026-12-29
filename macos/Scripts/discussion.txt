@@ -1,0 +1,163 @@
+# The page of a merge request: its description and what is said about all of
+# it. The server is Scripts/gitlab.py.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key return
+window 2
+until stage review
+light light
+# A review begins with the first file; a dot says there is something to read
+# before it. The page isn't a file.
+expect path Sources/Billing/GiftCard.swift
+expect changed 2
+until news true
+shot discussion-list
+click 100 116
+wait
+expect path
+expect news false
+expect talk Gift cards pay for an order|Bea Moss 2 days ago · gift-cards → main|Customers can pay for a part of an order with a gift card. A card is money, so it is taken off after the tax: see Invoice.total, and how the shop does it.|What changes|• A card knows how much is left on it|• An order takes several cards|• the oldest one first|• what a card doesn't cover is paid as before|☑ The tax is owed on the whole order|☐ Cards of other shops|let paid = card.pay(invoice.total)|invoice.total -= paid|Order|Card|To pay|40.00|25.00|15.00|10.00|25.00||Money that was given is money, whatever it is printed on.|1. Look at GiftCard first|2. Then at the invoice|The page of an order
+buttons
+shot discussion
+# A link leads to the browser, also that of a picture.
+click 750 199
+wait
+expect link https://example.com/shop/gift-cards
+click 480 731
+wait
+# Down to the end by Space, and then to the first change.
+key space
+wait
+expect thread-says Bea Moss 2 days ago|Ready for a look
+buttons
+light dark
+shot discussion-dark
+theme pine
+shot discussion-pine-dark
+light light
+shot discussion-pine
+theme facets
+key space
+wait
+expect path Sources/Billing/GiftCard.swift
+key shift+space
+wait
+expect path Sources/Billing/GiftCard.swift
+# Back by the key, to the same place.
+key d
+wait
+expect path
+buttons
+# A comment about all of it.
+hold
+key c
+wait
+expect writing true
+expect hint Comment as ann
+type What about a card that has expired?
+wait
+buttons
+shot discussion-write
+key esc
+wait
+expect writing false
+hold
+press Finish the Comment
+expect comment What about a card that has expired?
+key cmd+return
+until comment-at
+wait
+run tail -1 ../../comments | grep -qx '42 said "What about a card that has expired?"'
+expect thread-says Bea Moss 2 days ago|Ready for a look; Ann Lee just now · Change|What about a card that has expired?
+expect news false
+held talk head
+held talk 1
+buttons
+shot discussion-sent
+# What the reader wrote is changed, answered, resolved and deleted here too.
+click 560 688
+wait
+expect comment What about a card that has expired?
+key esc
+wait
+hold
+press Resolve
+wait
+expect thread-says Bea Moss 2 days ago|Ready for a look; Ann Lee What about a card that has expired? resolved
+run tail -1 ../../comments | grep -qx '42 resolved'
+held talk head
+held talk 2
+# Somebody writes meanwhile: what is read stays, and it is no news to one who
+# sees it.
+run echo "Who tells the customer that a card is **empty**?" > ../../remark
+hold
+front
+until threads 0 Bea Moss: Ready for a look; 0 resolved folded Ann Lee: What about a card that has expired?; 0 Bea Moss: Who tells the customer that a card is **empty**?
+wait
+held talk head
+held talk 1
+held talk 2
+expect news false
+buttons
+shot discussion-remark
+# An answer stands under its thread, which stays where it is.
+hold
+press Reply
+wait
+expect hint Reply as ann
+expect writing true
+held talk 1
+type I have looked
+wait
+buttons
+shot discussion-answer
+key cmd+return
+until comment-at
+wait
+held talk 1
+expect threads 0 Bea Moss: Ready for a look / Ann Lee: I have looked; 0 resolved folded Ann Lee: What about a card that has expired?; 0 Bea Moss: Who tells the customer that a card is **empty**?
+run tail -1 ../../comments | grep -qx '42 answer "I have looked"'
+# One of the reader's own goes away in two words.
+key d
+key c
+type Never mind
+key cmd+return
+until comment-at
+wait
+click 560 688
+wait
+expect comment Never mind
+press Delete
+press Delete for Good
+until comment-at
+wait
+expect threads 0 Bea Moss: Ready for a look / Ann Lee: I have looked; 0 resolved folded Ann Lee: What about a card that has expired?; 0 Bea Moss: Who tells the customer that a card is **empty**?
+run tail -1 ../../comments | grep -qx '42 deleted "Never mind"'
+buttons
+# Without an answer the comment may be there: its text is kept, and it isn't
+# sent again by itself.
+run touch ../../lost
+key c
+type Is it there?
+key cmd+return
+wait 600
+wait
+expect comment Is it there?
+print comment-says
+buttons
+shot discussion-lost
+run rm ../../lost
+key esc
+wait
+press Finish the Comment
+expect comment Is it there?

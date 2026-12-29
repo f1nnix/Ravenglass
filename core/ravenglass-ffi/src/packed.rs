@@ -15,6 +15,7 @@ fn put(out: &mut Vec<u8>, numbers: &[u32]) {
 /// added, removed, flags (1 folder, 2 open, 4 changed, 8 read, 16 again,
 /// 32 picked, 64 a comment isn't sent) with the status from bit 8 (0 none,
 /// 1 added, 2 modified, 3 deleted, 4 renamed), threads; then the text, UTF-8.
+/// One without a path is the page of the merge request.
 pub fn rows(rows: &[TreeRow]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + rows.len() * 32 + rows.iter().map(|r| r.path.len()).sum::<usize>());
     put(&mut out, &[rows.len() as u32]);

@@ -15,6 +15,7 @@ use crate::comments::{CommentTrouble, Draft};
 use crate::model::{Model, Toast};
 use crate::ops::*;
 use crate::requests;
+use crate::talk::{About, TALK};
 use crate::{Nap, Out, Reply};
 
 /// Between one question and the next, in ms.
@@ -23,8 +24,11 @@ const AGAIN: u64 = 30_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub id: String,
-    /// Without any line: it is about the whole file.
-    pub spot: Spot,
+    /// Without any line: it is about the whole file. `None`: about the whole
+    /// request, or a place in a picture.
+    pub spot: Option<Spot>,
+    /// The path of the file it is about, if it is about one.
+    pub file: Option<String>,
     /// At least one.
     pub notes: Vec<Note>,
     pub can_resolve: bool,
@@ -70,6 +74,9 @@ pub struct Threads {
     pub undone: Option<CommentTrouble>,
     /// `None`: it isn't known, or there is no such thing there.
     pub approval: Option<Approval>,
+    /// `None`: it isn't known yet, or not to be had.
+    pub about: Option<About>,
+    pub no_about: Option<CommentTrouble>,
 }
 
 /// A document, and the threads that are to be found in it.
@@ -110,6 +117,14 @@ impl Model {
         self.change(&spot.new_path).or_else(|| changes.iter().find(|c| was(c))).map(|c| c.path.clone())
     }
 
+    /// The file here that a thread is shown in. `None`: it is on the page of
+    /// the request, for it is about all of it, or about what can't be seen
+    /// here.
+    pub(crate) fn home(&self, t: &Thread) -> Option<Arc<str>> {
+        let path = self.file_of(t.spot.as_ref()?)?;
+        self.doc_of(&path).is_none_or(|d| d.kind == Kind::Text).then_some(path)
+    }
+
     fn doc_of(&self, path: &str) -> Option<Arc<Doc>> {
         let open = self.open.as_ref().filter(|o| *o.path == *path).and_then(|o| o.doc.clone());
         open.or_else(|| self.files.get(path)?.doc.clone())
@@ -132,11 +147,16 @@ impl Model {
         t.is_resolved == self.threads.turned.contains(&t.id)
     }
 
-    /// Threads that aren't resolved, by their files.
+    /// Threads that aren't resolved, by their files; those of the page are
+    /// under its name, but for remarks that nobody can resolve.
     pub(crate) fn waiting(&self) -> HashMap<Arc<str>, u32> {
         let mut out = HashMap::new();
-        for path in self.threads.all.iter().filter(|t| !t.is_resolved).filter_map(|t| self.file_of(&t.spot)) {
-            *out.entry(path).or_default() += 1;
+        for t in self.threads.all.iter().filter(|t| !t.is_resolved) {
+            match self.home(t) {
+                Some(path) => *out.entry(path).or_default() += 1,
+                None if t.can_resolve => *out.entry(TALK.into()).or_default() += 1,
+                None => {}
+            }
         }
         out
     }
@@ -164,7 +184,7 @@ impl Model {
 
     /// The last note in the threads of a file; `None`: they aren't known yet.
     pub(crate) fn last_said(&self, path: &str) -> Option<u64> {
-        let here = |t: &&Thread| self.file_of(&t.spot).is_some_and(|p| *p == *path);
+        let here = |t: &&Thread| self.home(t).is_some_and(|p| *p == *path);
         self.threads.is_known.then(|| self.threads.all.iter().filter(here).flat_map(|t| &t.notes).map(|n| n.id).max().unwrap_or(0))
     }
 
@@ -173,7 +193,7 @@ impl Model {
         let me = self.user();
         let mut theirs: HashMap<Arc<str>, u64> = HashMap::new();
         for t in &self.threads.all {
-            let Some(path) = self.file_of(&t.spot) else { continue };
+            let Some(path) = self.home(t) else { continue };
             let last = t.notes.iter().filter(|n| Some(&n.user) != me.as_ref()).map(|n| n.id).max().unwrap_or(0);
             let known = theirs.entry(path).or_default();
             *known = last.max(*known);
@@ -249,6 +269,7 @@ impl Model {
                 let all = std::mem::take(&mut self.threads.coming);
                 self.take_threads(all, out);
                 self.ask_approval(round, out);
+                self.ask_about(round, out);
             }
             None => {
                 let trouble = self.refusal(answer, false);
@@ -288,6 +309,7 @@ impl Model {
         if is_seen && self.threads.is_due {
             self.ask_threads(out);
         }
+        self.hear(out);
     }
 
     fn take_threads(&mut self, mut all: Vec<Thread>, out: &mut Out) {
@@ -306,13 +328,18 @@ impl Model {
         self.see_answers(out);
         self.seek_threads(out);
         self.show_old_threads();
+        self.hear(out);
     }
 
     /// Comments that were sent and got no answer: some are here.
     fn settle(&mut self, all: &[Thread], out: &mut Out) {
         let Some(user) = self.user() else { return };
         let is_here = |d: &Draft| {
-            let there = |t: &&Thread| d.reply.as_ref().map_or(*t.spot.new_path == *d.path || *t.spot.old_path == *d.path, |r| *r == t.id);
+            let there = |t: &&Thread| match (&d.reply, &t.spot) {
+                (Some(r), _) => *r == t.id,
+                (None, Some(s)) => *s.new_path == *d.path || *s.old_path == *d.path,
+                (None, None) => *d.path == *TALK,
+            };
             let is_it = |n: &Note, after: u64| n.id > after && n.user == user && n.text.trim() == d.text.trim();
             if let (Some(thread), Some(edits)) = (&d.reply, d.edits) {
                 return d.unsure && !d.is_sending && all.iter().filter(|t| t.id == *thread).flat_map(|t| &t.notes).any(|n| n.id == edits && n.text.trim() == d.text.trim());
@@ -332,11 +359,11 @@ impl Model {
     pub(crate) fn seek_threads(&mut self, out: &mut Out) {
         let mut wanted: HashMap<u64, Sought> = HashMap::new();
         for t in &self.threads.all {
-            let Some(doc) = self.file_of(&t.spot).and_then(|p| self.doc_of(&p)).filter(|d| d.kind == Kind::Text) else { continue };
-            if self.threads.found.get(&t.id).is_some_and(|f| f.doc == doc.id && f.spot == t.spot && !f.is_old) || self.threads.seeking.contains(&(doc.id, t.id.clone())) {
+            let Some((spot, doc)) = t.spot.as_ref().zip(self.home(t).and_then(|p| self.doc_of(&p))) else { continue };
+            if self.threads.found.get(&t.id).is_some_and(|f| f.doc == doc.id && f.spot == *spot && !f.is_old) || self.threads.seeking.contains(&(doc.id, t.id.clone())) {
                 continue;
             }
-            wanted.entry(doc.id).or_insert_with(|| (doc, Vec::new())).1.push((t.id.clone(), t.spot.clone()));
+            wanted.entry(doc.id).or_insert_with(|| (doc, Vec::new())).1.push((t.id.clone(), spot.clone()));
         }
         for (id, (doc, threads)) in wanted {
             self.threads.seeking.extend(threads.iter().map(|t| (id, t.0.clone())));
@@ -357,7 +384,7 @@ impl Model {
             return;
         }
         for ((id, spot), seat) in threads.into_iter().zip(seats) {
-            let is_now = self.threads.all.iter().any(|t| t.id == id && self.file_of(&t.spot).and_then(|p| self.doc_of(&p)).is_some_and(|d| d.id == doc));
+            let is_now = self.threads.all.iter().any(|t| t.id == id && self.home(t).and_then(|p| self.doc_of(&p)).is_some_and(|d| d.id == doc));
             if is_now {
                 self.threads.found.insert(id, Found { doc, spot, seat, is_old: false });
             }
@@ -377,8 +404,8 @@ impl Model {
 
     /// This thread is known to be here: it was just sent from this line.
     pub(crate) fn put_thread(&mut self, thread: Thread, seat: Seat) {
-        if let Some(doc) = self.open.as_ref().and_then(|o| o.doc.as_ref()).map(|d| d.id) {
-            self.threads.found.insert(thread.id.clone(), Found { doc, spot: thread.spot.clone(), seat, is_old: false });
+        if let Some((doc, spot)) = self.open.as_ref().and_then(|o| o.doc.as_ref()).map(|d| d.id).zip(thread.spot.clone()) {
+            self.threads.found.insert(thread.id.clone(), Found { doc, spot, seat, is_old: false });
         }
         self.threads.all.retain(|t| t.id != thread.id);
         self.threads.all.push(thread);

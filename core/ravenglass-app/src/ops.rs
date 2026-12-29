@@ -214,6 +214,15 @@ pub struct Listing {
     pub tree: Arc<Tree>,
 }
 
+impl Listing {
+    /// The changes in a folder and in all that are in it.
+    pub fn changes_in(&self, folder: u32) -> impl Iterator<Item = &Change> {
+        let nodes = &self.tree.nodes[folder as usize..];
+        // What is in a folder comes right after it.
+        nodes[1..].iter().take_while(|n| n.depth > nodes[0].depth).filter_map(|n| self.changes.get(n.change? as usize))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     Added,

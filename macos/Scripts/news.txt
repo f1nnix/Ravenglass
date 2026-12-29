@@ -1,0 +1,60 @@
+# The page of a merge request when something is missing, and when it is news.
+# The server is Scripts/gitlab.py.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+run printf '<!-- Nothing yet -->' > ../description
+key return
+window 2
+until stage review
+light light
+expect news true
+key d
+wait
+expect news false
+expect talk Gift cards pay for an order|Bea Moss 2 days ago · gift-cards → main|There is no description
+buttons
+shot discussion-empty
+# What comes while a file is read says so in the list, and waits.
+do nextFile:
+wait
+expect path Sources/Billing/GiftCard.swift
+run echo "One more thing" > ../../remark
+hold
+front
+until news true
+held code
+shot discussion-news
+# With all files read the page is what is left in the list.
+do readAndNext:
+wait
+do readAndNext:
+wait
+expect read 2
+expect rows 1
+expect toast Everything is read
+wait 2600
+buttons
+shot discussion-left
+menu 100 116
+expect menu Open the Merge Request in the Browser
+light dark
+size 640 440
+key d
+wait
+buttons
+shot discussion-narrow
+key c
+type A long comment that somebody writes in a narrow window has to be seen whole, with the buttons under it, as everywhere else, however long it gets while it is being written, line after line, till the end.
+wait
+buttons
+shot discussion-narrow-write

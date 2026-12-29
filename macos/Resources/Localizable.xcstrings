@@ -269,6 +269,110 @@
         }
       }
     },
+    "%lld files are marked as not read": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld file is marked as not read"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld files are marked as not read"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файла отмечены непрочитанными"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файлов отмечены непрочитанными"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файл отмечен непрочитанным"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файла отмечены непрочитанными"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld files are marked as read": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld file is marked as read"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld files are marked as read"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файла отмечены прочитанными"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файлов отмечены прочитанными"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файл отмечен прочитанным"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файла отмечены прочитанными"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld files changed": {
       "localizations": {
         "en": {
@@ -567,27 +671,7 @@
         }
       }
     },
-    "Approve": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Одобрить"
-          }
-        }
-      }
-    },
     "Approve the Merge Request": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Одобрить запрос на слияние"
-          }
-        }
-      }
-    },
-    "Approve the merge request": {
       "localizations": {
         "ru": {
           "stringUnit": {
@@ -717,12 +801,42 @@
         }
       }
     },
+    "Collapse All Folders": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть все папки"
+          }
+        }
+      }
+    },
+    "Collapse all folders": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть все папки"
+          }
+        }
+      }
+    },
     "Comment": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Комментарий"
+          }
+        }
+      }
+    },
+    "Comment as %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментарий от имени %@"
           }
         }
       }
@@ -753,6 +867,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Комментировать строку…"
+          }
+        }
+      }
+    },
+    "Comment on the Merge Request…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментировать запрос на слияние…"
           }
         }
       }
@@ -867,6 +991,16 @@
         }
       }
     },
+    "Discussion": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обсуждение"
+          }
+        }
+      }
+    },
     "Do you have a copy of %@ on this Mac? The merge request gets a folder of its own beside it.": {
       "localizations": {
         "ru": {
@@ -933,6 +1067,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Всё прочитано"
+          }
+        }
+      }
+    },
+    "Expand All Folders": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Развернуть все папки"
+          }
+        }
+      }
+    },
+    "Expand all folders": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Развернуть все папки"
           }
         }
       }
@@ -1043,6 +1197,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Найти в этом файле"
+          }
+        }
+      }
+    },
+    "Finish the Comment": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закончить комментарий"
           }
         }
       }
@@ -1489,6 +1653,26 @@
         }
       }
     },
+    "Mark the Folder as Not Read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отметить папку непрочитанной"
+          }
+        }
+      }
+    },
+    "Mark the Folder as Read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отметить папку прочитанной"
+          }
+        }
+      }
+    },
     "Merge requests need an account at GitLab": {
       "localizations": {
         "ru": {
@@ -1685,6 +1869,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вставить"
+          }
+        }
+      }
+    },
+    "Picture": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Картинка"
           }
         }
       }
@@ -1929,6 +2123,16 @@
         }
       }
     },
+    "Show more actions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать другие действия"
+          }
+        }
+      }
+    },
     "Show only changes": {
       "localizations": {
         "ru": {
@@ -1975,6 +2179,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Показать прочитанные файлы"
+          }
+        }
+      }
+    },
+    "Show the Discussion": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать обсуждение"
           }
         }
       }
@@ -2189,16 +2403,6 @@
         }
       }
     },
-    "Take your approval back": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отозвать одобрение"
-          }
-        }
-      }
-    },
     "That was the last change. %lld files aren’t read": {
       "localizations": {
         "en": {
@@ -2261,12 +2465,12 @@
         }
       }
     },
-    "The comment may not have arrived. Its text is kept at its line": {
+    "The comment may not have arrived. Its text is kept": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Комментарий, возможно, не дошёл. Его текст остался у строки"
+            "value": "Комментарий, возможно, не дошёл. Его текст сохранён"
           }
         }
       }
@@ -2449,6 +2653,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "По адресу %@ нет GitLab"
+          }
+        }
+      }
+    },
+    "There is no description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Описания нет"
           }
         }
       }
@@ -2693,6 +2907,16 @@
         }
       }
     },
+    "Write a Comment": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Написать комментарий"
+          }
+        }
+      }
+    },
     "You approved the merge request": {
       "localizations": {
         "ru": {
@@ -2739,6 +2963,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Изменить масштаб"
+          }
+        }
+      }
+    },
+    "about %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "о файле %@"
           }
         }
       }

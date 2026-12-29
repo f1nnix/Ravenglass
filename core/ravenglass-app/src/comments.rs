@@ -1,4 +1,5 @@
-//! Comments on the lines of a merge request, and answers in its threads: what
+//! Comments on the lines of a merge request or on all of it, and answers in
+//! its threads: what
 //! the user writes, which line of the request it is about, and sending it.
 //! This is all that is ever written to GitLab, and only when the user says so.
 //!
@@ -13,11 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Model, Toast};
 use crate::ops::*;
 use crate::requests;
+use crate::talk::TALK;
 use crate::{Out, Reply};
 
 /// A comment that isn't sent.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Draft {
+    /// `TALK`: it is about the whole request, or answers on its page.
     pub path: String,
     /// The line is one of the old text.
     #[serde(default)]
@@ -102,6 +105,9 @@ impl Model {
 
     /// The box is to be at this line.
     pub(crate) fn comment(&mut self, old: bool, line: u32, out: &mut Out) {
+        if self.talking {
+            return self.begin(Draft { path: TALK.into(), ..Draft::default() });
+        }
         let Some((path, doc)) = self.open.as_ref().and_then(|o| Some((o.path.clone(), o.doc.clone()?))) else { return };
         let side = side(&doc, old);
         if line as usize >= side.len() || !self.takes_comments(&path, &doc) {
@@ -113,31 +119,40 @@ impl Model {
         self.locate(id, out);
     }
 
-    /// The box is to be under this thread.
-    pub(crate) fn reply(&mut self, thread: String, out: &mut Out) {
-        let Some((path, doc)) = self.open.as_ref().and_then(|o| Some((o.path.to_string(), o.doc.clone()?))) else { return };
-        let Some(Seat { old, line, .. }) = self.seat(&thread) else { return };
-        self.unfold_thread(&thread);
-        self.show_line(old, line, out);
-        let text = side(&doc, old);
+    /// The place of a box under this thread; `None`: it isn't on the screen.
+    fn under(&self, thread: &str) -> Option<Draft> {
+        if self.talking {
+            return self.talk_threads().iter().any(|t| t.id == thread).then(|| Draft { path: TALK.into(), ..Draft::default() });
+        }
+        let open = self.open.as_ref()?;
+        let (Seat { old, line, .. }, doc) = (self.seat(thread)?, open.doc.as_ref()?);
+        let text = side(doc, old);
         let words = if (line as usize) < text.len() { text.line(line as usize).to_string() } else { String::new() };
-        let id = self.take_up(Draft { path, old, line, words, reply: Some(thread), ..Draft::default() });
-        let trouble = self.signed_out();
+        Some(Draft { path: open.path.to_string(), old, line, words, ..Draft::default() })
+    }
+
+    /// The box is there, and needs no line to be found.
+    fn begin(&mut self, new: Draft) {
+        let (id, trouble) = (self.take_up(new), self.signed_out());
         if let Some(d) = self.draft(id).filter(|d| !d.is_sending) {
             d.trouble = trouble;
         }
     }
 
+    /// The box is to be under this thread.
+    pub(crate) fn reply(&mut self, thread: String, out: &mut Out) {
+        let Some(at) = self.under(&thread) else { return };
+        self.unfold_thread(&thread);
+        self.show_line(at.old, at.line, out);
+        self.begin(Draft { reply: Some(thread), ..at });
+    }
+
     /// The box is to be under this thread, with a comment of it.
     pub(crate) fn edit(&mut self, thread: String, note: u64, out: &mut Out) {
-        let Some((path, Seat { old, line, .. })) = self.open.as_ref().map(|o| o.path.to_string()).zip(self.seat(&thread)) else { return };
+        let Some(at) = self.under(&thread) else { return };
         let Some(text) = self.said_in(&thread, note).map(str::to_string) else { return };
-        self.show_line(old, line, out);
-        let id = self.take_up(Draft { path, old, line, text, reply: Some(thread), edits: Some(note), ..Draft::default() });
-        let trouble = self.signed_out();
-        if let Some(d) = self.draft(id).filter(|d| !d.is_sending) {
-            d.trouble = trouble;
-        }
+        self.show_line(at.old, at.line, out);
+        self.begin(Draft { text, reply: Some(thread), edits: Some(note), ..at });
     }
 
     fn said_in(&self, thread: &str, note: u64) -> Option<&str> {
@@ -209,7 +224,7 @@ impl Model {
         let Some(id) = self.writing else { return };
         let Some(d) = self.draft(id).filter(|d| !d.is_sending && !d.text.trim().is_empty()) else { return };
         (d.is_sending, d.turning, d.trouble) = (true, turning, None);
-        if d.reply.is_some() {
+        if d.reply.is_some() || *d.path == *TALK {
             return match self.signed_out() {
                 None => self.post(id, out),
                 Some(trouble) => self.failed(id, trouble),
@@ -290,6 +305,7 @@ impl Model {
         let (method, path, body) = match (&d.reply, d.edits, &d.spot) {
             (Some(thread), Some(note), _) => (Method::Put, requests::note_at(&request.project, request.number, thread, note), requests::reply(&d.text)),
             (Some(thread), None, _) => (Method::Post, requests::replies(&request.project, request.number, thread), requests::reply(&d.text)),
+            (None, ..) if *d.path == *TALK => (Method::Post, requests::discussions(&request.project, request.number), requests::reply(&d.text)),
             (None, _, Looked::Known(spot)) => (Method::Post, requests::discussions(&request.project, request.number), requests::comment(&d.text, spot)),
             _ => return,
         };
@@ -339,14 +355,15 @@ impl Model {
     /// What was sent is a part of a thread now, at the place of its box.
     /// `false`: that can't be seen.
     fn stays(&mut self, d: &Draft, answer: &WebAnswer) -> bool {
-        let is_open = self.open.as_ref().is_some_and(|o| *o.path == *d.path && o.doc.is_some());
+        let is_talk = *d.path == *TALK;
+        let is_open = if is_talk { self.talking } else { self.open.as_ref().is_some_and(|o| *o.path == *d.path && o.doc.is_some()) };
         match &d.reply {
             Some(thread) => {
-                let is_seen = is_open && self.seat(thread).is_some();
+                let is_seen = is_open && (is_talk || self.seat(thread).is_some());
                 requests::read_note(&answer.body).is_some_and(|n| self.put_note(thread, n)) && is_seen
             }
             None => {
-                let thread = requests::read_thread(&answer.body).filter(|_| is_open);
+                let thread = requests::read_thread(&answer.body).filter(|t| is_open && t.spot.is_none() == is_talk);
                 let is_one = thread.is_some();
                 if let Some(t) = thread {
                     self.put_thread(t, Seat { old: d.old, line: d.line, moved: false });

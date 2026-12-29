@@ -19,7 +19,8 @@ to a thread, a comment or a request is in FOLDER/comments too.
 
 The request 42 has threads already. What a script writes into FOLDER/answer is
 Bea's answer in the last one, there the next time it is asked for them; with
-FOLDER/deleted the last one is gone.
+FOLDER/deleted the last one is gone. What is in FOLDER/remark she says about the
+whole request. It has a description, which FOLDER/description replaces.
 """
 import json, os, signal, subprocess, sys, threading
 from datetime import datetime, timedelta, timezone
@@ -78,12 +79,43 @@ git(shop, "remote", "add", "origin", f"{address}/shop/web.git")
 git(shop, "config", f"url.{server}.insteadOf", f"{address}/shop/web.git")
 
 
+why = """<!-- What does it do, and why? -->
+Customers can pay for a part of an order with a **gift card**. A card is money, so it is taken off *after* the tax: see `Invoice.total`, and [how the shop does it](https://example.com/shop/gift-cards).
+
+## What changes
+
+- A card knows how much is left on it
+- An order takes several cards
+  - the oldest one first
+  - what a card doesn't cover is paid as before
+- [x] The tax is owed on the whole order
+- [ ] Cards of other shops
+
+```swift
+let paid = card.pay(invoice.total)
+invoice.total -= paid
+```
+
+| Order | Card | To pay |
+|:------|-----:|-------:|
+| 40.00 | 25.00 | 15.00 |
+| 10.00 | 25.00 | |
+
+> Money that was given is money, whatever it is printed on.
+
+1. Look at `GiftCard` first
+2. Then at the invoice
+
+![The page of an order](/uploads/1a2b/order.png){width=600 height=400}
+"""
+
+
 def request(n, title, branch, author_name, time, project="shop/web", **more):
     return {"iid": n, "title": title, "state": "opened", "draft": False, "source_branch": branch, "target_branch": "main", "source_project_id": 1, "target_project_id": 1,
-            "author": {"name": author_name}, "references": {"full": f"{project}!{n}"}, "web_url": f"{address}/{project}/-/merge_requests/{n}", "updated_at": time, **more}
+            "author": {"name": author_name}, "references": {"full": f"{project}!{n}"}, "web_url": f"{address}/{project}/-/merge_requests/{n}", "updated_at": time, "created_at": (datetime.now(timezone.utc) - timedelta(hours=50)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "description": None, **more}
 
 
-cards = request(42, "Gift cards pay for an order", "gift-cards", "Bea Moss", "2026-12-20T10:00:00.000Z")
+cards = request(42, "Gift cards pay for an order", "gift-cards", "Bea Moss", "2026-12-20T10:00:00.000Z", description=why)
 taxes = request(41, "Taxes are rounded once", "tax-rounding", "Carl Lind", "2026-12-18T09:00:00.000Z", draft=True)
 other = request(7, "A page for the lost parcels", "parcels", "Ann Lee", "2026-12-22T09:00:00.000Z", project="shop/site")
 
@@ -99,10 +131,10 @@ lock, ids = threading.Lock(), iter(range(1000, 10**9))
 people = {"ann": "Ann Lee", "bea": "Bea Moss", "carl": "Carl Lind"}
 
 
-def note(user, text, position=None, hours=0.0, resolved=False, system=False):
+def note(user, text, position=None, hours=0.0, resolved=False, system=False, resolvable=False):
     time = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    return {"id": next(ids), "type": "DiffNote" if position else None, "body": text, "author": {"id": 1, "username": user, "name": people[user]}, "created_at": time, "system": system,
-            "resolvable": position is not None, "resolved": resolved, **({"position": position} if position else {})}
+    return {"id": next(ids), "type": "DiffNote" if position else "DiscussionNote" if resolvable else None, "body": text, "author": {"id": 1, "username": user, "name": people[user]}, "created_at": time, "system": system,
+            "resolvable": resolvable or position is not None, "resolved": resolved, **({"position": position} if position else {})}
 
 
 def thread(*notes): return {"id": f"{next(ids):040x}", "individual_note": len(notes) == 1 and not notes[0]["resolvable"], "notes": list(notes)}
@@ -132,6 +164,9 @@ def said(n):
         if (at / "deleted").exists():
             threads[n].pop()
             (at / "deleted").unlink()
+        if (at / "remark").exists():
+            threads[n].append(thread(note("bea", (at / "remark").read_text().strip(), resolvable=True)))
+            (at / "remark").unlink()
         return list(threads[n])
 
 
@@ -221,11 +256,16 @@ class Answers(BaseHTTPRequestHandler):
             if path == f"/api/v4/projects/shop/web/merge_requests/{n}/discussions":
                 if self.headers.get("Content-Type") != "application/json": return self.say(415, {"error": "The provided content-type is not supported."})
                 sent = json.loads(body)
-                if why := refuses(n, sent): return self.say(400, {"message": why})
-                p = sent["position"]
-                if (at / "lost").exists(): return self.say(504, {})
-                with open(at / "comments", "a") as f: f.write(f"{n} {p['new_path']} {p.get('old_line', '-')} {p.get('new_line', '-')} {json.dumps(sent['body'], ensure_ascii=False)}\n")
-                new = thread(note("ann", sent["body"], {**p, "old_line": p.get("old_line"), "new_line": p.get("new_line")}))
+                if set(sent) == {"body"} and sent["body"].strip():
+                    if (at / "lost").exists(): return self.say(504, {})
+                    write(f"{n} said {json.dumps(sent['body'], ensure_ascii=False)}")
+                    new = thread(note("ann", sent["body"], resolvable=True))
+                else:
+                    if no := refuses(n, sent): return self.say(400, {"message": no})
+                    p = sent["position"]
+                    if (at / "lost").exists(): return self.say(504, {})
+                    write(f"{n} {p['new_path']} {p.get('old_line', '-')} {p.get('new_line', '-')} {json.dumps(sent['body'], ensure_ascii=False)}")
+                    new = thread(note("ann", sent["body"], {**p, "old_line": p.get("old_line"), "new_line": p.get("new_line")}))
                 with lock: threads[n].append(new)
                 if (at / "silent").exists(): return self.say(504, {})
                 return self.say(201, new)
@@ -234,8 +274,11 @@ class Answers(BaseHTTPRequestHandler):
                     sent = json.loads(body)
                     if set(sent) != {"body"} or not sent["body"].strip(): return self.say(400, {"message": "body is missing"})
                     with open(at / "comments", "a") as f: f.write(f"{n} answer {json.dumps(sent['body'], ensure_ascii=False)}\n")
-                    new = note("ann", sent["body"], t["notes"][0].get("position"))
-                    with lock: t["notes"].append(new)
+                    new = note("ann", sent["body"], t["notes"][0].get("position"), resolvable=True)
+                    with lock:
+                        # A single comment that is answered is a thread.
+                        t["individual_note"], t["notes"][0]["resolvable"] = False, True
+                        t["notes"].append(new)
                     return self.say(201, new)
         self.say(404, {"message": "404 Not found"})
 
@@ -266,7 +309,9 @@ class Answers(BaseHTTPRequestHandler):
                 size, page = int(query.get("per_page", 20)), int(query.get("page", 1))
                 return self.say(200, said(n)[size * (page - 1):size * page])
         for r in (cards, taxes, other):
-            if path == f"projects/{r['references']['full'].replace('!', '/merge_requests/')}": return self.say(200, r)
+            if path == f"projects/{r['references']['full'].replace('!', '/merge_requests/')}":
+                if r is cards and (at / "description").exists(): r = {**r, "description": (at / "description").read_text()}
+                return self.say(200, r)
         self.say(404, {"message": "404 Not found"})
 
     def say(self, status, body, to=None):

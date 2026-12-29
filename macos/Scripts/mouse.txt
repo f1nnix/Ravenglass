@@ -28,6 +28,16 @@ press Start the Review
 expect stage review
 expect path Sources/Billing/DiscountRule.swift
 buttons
+press Collapse all folders
+until rows 2
+press Expand all folders
+until rows 9
+press Show more actions
+pick Choose What to Review…
+expect palette points
+click 900 700
+wait
+expect palette
 # A file in the list, and a folder.
 click 140 200
 wait

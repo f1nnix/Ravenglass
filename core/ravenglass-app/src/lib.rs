@@ -12,6 +12,8 @@
 //! * [`hub`], [`requests`]: merge requests: the list, and getting one here;
 //! * [`comments`]: writing on a line of a merge request, and sending it;
 //! * [`threads`]: what is written there already, and where it is here;
+//! * [`talk`]: the page of the request itself: its description, and what was
+//!   said about all of it;
 //! * [`saved`]: what is kept until the next time;
 //! * [`fuzzy`]: finding by a few letters.
 
@@ -24,6 +26,7 @@ pub mod ops;
 pub mod points;
 pub mod requests;
 pub mod saved;
+pub mod talk;
 pub mod threads;
 pub mod tree;
 pub mod view;
@@ -41,9 +44,10 @@ pub use model::{Model, PaletteKind, Phase, Reveal, Seen, Target, Toast};
 pub use ops::*;
 pub use points::{PointKind, PointRow};
 pub use requests::{Account, Remote, Request, RequestRow, Why};
+pub use talk::{About, TALK};
 pub use threads::{Note, Thread};
 pub use tree::{Row, Tree};
-pub use view::{CommentView, OpenView, PaletteRow, PaletteView, ThreadView, TreeRow, ViewModel};
+pub use view::{CommentView, OpenView, PaletteRow, PaletteView, TalkView, ThreadView, TreeRow, ViewModel};
 
 pub use ravenglass_text;
 
@@ -71,11 +75,12 @@ pub enum Event {
     Refresh,
     Quitting,
 
-    /// Read this file (from the tree, the palette).
+    /// Read this file (from the tree, the palette), or the page [`TALK`].
     Select(String),
     /// To the next change or the one before; `seen` is on the screen now.
     Step { forward: bool, seen: Seen },
-    /// To the next changed file or the one before.
+    /// To the next changed file or the one before; before the first is the
+    /// page of the merge request.
     StepFile { forward: bool },
     /// To the file that was open before this one.
     Back,
@@ -104,8 +109,12 @@ pub enum Event {
     /// Those that were read.
     ShowRead(bool),
     ToggleFolder(String),
+    /// Close every folder of the list, or open them if all are closed.
+    ToggleFolders,
 
     SetRead { path: String, read: bool },
+    /// Everything that changed in this folder.
+    SetFolderRead { path: String, read: bool },
     /// The open file is read: on to the next one that isn't.
     ReadAndNext,
 
@@ -118,7 +127,8 @@ pub enum Event {
     GetCopy,
     /// The merge request of this folder, as it is now.
     GetLatest,
-    /// A comment on a line of the open file; `old`: of its old text.
+    /// A comment on a line of the open file; `old`: of its old text. On the
+    /// page of the merge request it is about all of it.
     Comment { old: bool, line: u32 },
     /// An answer in a thread of the open file.
     Reply(String),
@@ -186,6 +196,7 @@ pub enum Reply {
     /// What came of an `Act`.
     Done { id: u64, answer: WebAnswer },
     Approval { round: u64, answer: WebAnswer },
+    About { round: u64, answer: WebAnswer },
     Changed,
     Slept(Nap),
 }

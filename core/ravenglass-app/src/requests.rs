@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::fuzzy;
 use crate::acts::Approval;
 use crate::ops::{Point, Range, Spot, Version, WebAnswer};
+use crate::talk::About;
 use crate::threads::{Note, Thread};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +237,24 @@ pub fn read_one(body: &[u8], address: &str) -> Option<Request> {
     read(serde_json::from_slice(body).ok()?, address)
 }
 
+/// What its author wrote about it.
+pub fn read_about(body: &[u8]) -> Option<About> {
+    #[derive(Deserialize)]
+    struct Wire {
+        title: String,
+        // It is `null` when nobody wrote any.
+        description: Option<String>,
+        author: Option<Author>,
+        #[serde(default)]
+        created_at: String,
+        source_branch: String,
+        target_branch: String,
+    }
+    let w: Wire = serde_json::from_slice(body).ok()?;
+    let author = w.author.map(|a| a.name).unwrap_or_default();
+    Some(About { title: w.title, author, time: time(&w.created_at), source: w.source_branch, target: w.target_branch, text: w.description.unwrap_or_default() })
+}
+
 /// They go to git, so they have to be commits.
 fn commit(id: Option<String>) -> Option<String> {
     id.filter(|i| i.len() >= 40 && i.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -291,23 +310,28 @@ fn note(w: WireNote) -> Note {
     Note { id: w.id, author, user, time: time(&w.created_at).unwrap_or(0), text: w.body }
 }
 
-/// `None`: it isn't about a line or a file.
+/// `None`: GitLab wrote all of it itself.
 fn thread(w: WireThread) -> Option<Thread> {
     let mut notes: Vec<WireNote> = w.notes.into_iter().filter(|n| !n.system).collect();
-    let p = notes.iter_mut().find_map(|n| n.position.take())?;
+    let p = notes.iter_mut().find_map(|n| n.position.take());
+    let file = p.as_ref().and_then(|p| p.new_path.clone().or(p.old_path.clone()));
+    let can_resolve = notes.iter().any(|n| n.resolvable);
+    let is_resolved = can_resolve && notes.iter().filter(|n| n.resolvable).all(|n| n.resolved == Some(true));
+    (!notes.is_empty()).then(|| Thread { id: w.id, spot: p.and_then(spot), file, can_resolve, is_resolved, notes: notes.into_iter().map(note).collect() })
+}
+
+/// `None`: it is about a place in a picture.
+fn spot(p: WirePosition) -> Option<Spot> {
     let (old_line, new_line) = match p.position_type.as_str() {
         "file" => (None, None),
         "text" if p.old_line.or(p.new_line).is_some() => (p.old_line.filter(|l| *l > 0), p.new_line.filter(|l| *l > 0)),
         _ => return None,
     };
     let (old, new) = (p.old_path.clone().or(p.new_path.clone())?, p.new_path.or(p.old_path)?);
-    let spot = Spot { version: Version { head: commit(p.head_sha)?, base: commit(p.base_sha)?, start: commit(p.start_sha)? }, old_path: old, new_path: new, old_line, new_line };
-    let can_resolve = notes.iter().any(|n| n.resolvable);
-    let is_resolved = can_resolve && notes.iter().filter(|n| n.resolvable).all(|n| n.resolved == Some(true));
-    Some(Thread { id: w.id, spot, can_resolve, is_resolved, notes: notes.into_iter().map(note).collect() })
+    Some(Spot { version: Version { head: commit(p.head_sha)?, base: commit(p.base_sha)?, start: commit(p.start_sha)? }, old_path: old, new_path: new, old_line, new_line })
 }
 
-/// How many there are in the page, and those of them that are about a file.
+/// How many there are in the page, and those of them that people wrote.
 /// `None`: this isn't GitLab's answer.
 pub fn read_threads(body: &[u8]) -> Option<(usize, Vec<Thread>)> {
     let all: Vec<WireThread> = serde_json::from_slice(body).ok()?;

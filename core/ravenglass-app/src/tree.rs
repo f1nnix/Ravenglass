@@ -117,6 +117,11 @@ impl Tree {
         self.by_path.get(path).copied()
     }
 
+    /// A folder by its path; a file that is gone may have had the same.
+    pub fn folder(&self, path: &str) -> Option<u32> {
+        self.nodes.iter().position(|n| n.children.is_some() && *n.path == *path).map(|i| i as u32)
+    }
+
     /// Paths of the files, in the tree's order.
     pub fn paths(&self) -> impl Iterator<Item = &Arc<str>> {
         self.nodes.iter().filter(|n| n.children.is_none()).map(|n| &n.path)

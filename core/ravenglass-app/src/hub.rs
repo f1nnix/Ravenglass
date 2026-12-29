@@ -279,6 +279,7 @@ impl Model {
             Ok(placed) if self.phase == Phase::Review && self.repo.as_ref().is_some_and(|r| r.root == placed.root) => {
                 self.palette = None;
                 self.saved.request = Some((*request).clone());
+                self.stale = true;
                 self.seek_again();
                 self.seek_threads(out);
                 self.ask_threads_anew(out);

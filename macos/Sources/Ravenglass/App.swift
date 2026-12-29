@@ -215,14 +215,14 @@ import RavenglassRust
         _ = menu(tr("Review"), [
             item(tr("Show the Next Change"), #selector(ReviewWindow.nextChange), down, .option), item(tr("Show the Previous Change"), #selector(ReviewWindow.previousChange), up, .option),
             item(tr("Show the Next File"), #selector(ReviewWindow.nextFile), down, [.option, .command]), item(tr("Show the Previous File"), #selector(ReviewWindow.previousFile), up, [.option, .command]), line(),
-            item(tr("Mark as Read"), #selector(ReviewWindow.toggleRead), "r", [.command, .shift]), item(tr("Mark as Read and Go On"), #selector(ReviewWindow.readAndNext), "\r"), line(),
+            item(tr("Mark as Read"), #selector(ReviewWindow.toggleRead), "r", [.command, .shift]), item(tr("Mark as Read and Go On"), #selector(ReviewWindow.readAndNext), "\r"), item(tr("Mark the Folder as Read"), #selector(ReviewWindow.toggleFolderRead), "r", [.command, .option]), line(),
             item(tr("Show or Hide the Old Code"), #selector(ReviewWindow.toggleOld), "d", [.command, .shift]), item(tr("Show or Hide All Old Code"), #selector(ReviewWindow.toggleOldAll), "d", [.command, .shift, .option]), line(),
             item(tr("Go to a File…"), #selector(ReviewWindow.goToFile), "p"), item(tr("Go Back"), #selector(ReviewWindow.goBack), "["), line(),
-            item(tr("Comment on the Line…"), #selector(ReviewWindow.comment), "c", [.command, .shift]), item(tr("Approve the Merge Request"), #selector(ReviewWindow.approve)), item(tr("Get the Latest Version of the Merge Request"), #selector(ReviewWindow.getLatest)), item(tr("Open the Merge Request in the Browser"), #selector(ReviewWindow.showRequest)),
+            item(tr("Show the Discussion"), #selector(ReviewWindow.showTalk), "d"), item(tr("Comment on the Line…"), #selector(ReviewWindow.comment), "c", [.command, .shift]), item(tr("Approve the Merge Request"), #selector(ReviewWindow.approve)), item(tr("Get the Latest Version of the Merge Request"), #selector(ReviewWindow.getLatest)), item(tr("Open the Merge Request in the Browser"), #selector(ReviewWindow.showRequest)),
         ])
         _ = menu(tr("View"), [
             item(tr("Show Only Changes"), #selector(ReviewWindow.toggleFold), "e", [.command, .shift]), item(tr("Show Unchanged Files"), #selector(ReviewWindow.toggleAll), "a", [.command, .shift]),
-            item(tr("Show Read Files"), #selector(ReviewWindow.toggleDone), "r", [.command, .shift, .option]),
+            item(tr("Show Read Files"), #selector(ReviewWindow.toggleDone), "r", [.command, .shift, .option]), item(tr("Collapse All Folders"), #selector(ReviewWindow.toggleFolders), "e", [.command, .option]),
             item(tr("Fold or Unfold the Block"), #selector(ReviewWindow.toggleBlock), left, [.option, .command]), item(tr("Fold or Unfold All Blocks"), #selector(ReviewWindow.toggleBlocks), left, [.option, .command, .shift]),
             item(tr("Don’t Wrap Long Lines"), #selector(ReviewWindow.toggleWrap), "l", [.command, .shift]), line(),
             item(tr("Hide the List"), #selector(ReviewWindow.toggleSidebar), "s", [.command, .control]), line(),

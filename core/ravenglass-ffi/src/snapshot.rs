@@ -89,6 +89,8 @@ pub struct OpenItem {
     pub added: u32,
     pub removed: u32,
     pub read: bool,
+    /// So is everything that changed in its folder.
+    pub folder_read: bool,
     pub again: bool,
     pub position: u32,
     /// Its lines can be commented on.
@@ -100,7 +102,27 @@ pub struct OpenItem {
     pub threads: Vec<ThreadItem>,
 }
 
-/// A thread under a line.
+/// The page of the merge request.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct TalkItem {
+    pub title: String,
+    pub author: String,
+    pub time: Option<i64>,
+    /// The branches it goes from and to.
+    pub source: String,
+    pub target: String,
+    /// Its description, Markdown; `None`: it isn't known yet.
+    pub text: Option<String>,
+    /// The first one first.
+    pub threads: Vec<ThreadItem>,
+    pub comment: Option<CommentItem>,
+    /// A comment about the request was begun and put away.
+    pub has_draft: bool,
+    /// Why what is there may not be all.
+    pub trouble: Option<CommentTrouble>,
+}
+
+/// A thread under a line, or on the page of the merge request.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct ThreadItem {
     pub id: String,
@@ -109,6 +131,8 @@ pub struct ThreadItem {
     pub has_moved: bool,
     /// It is about the whole file.
     pub is_of_file: bool,
+    /// On the page: the path of the file it is about, if it is about one.
+    pub file: Option<String>,
     pub can_resolve: bool,
     pub is_resolved: bool,
     /// It is on its way to be the other of the two.
@@ -251,6 +275,9 @@ pub struct PaletteItem {
 pub enum ToastKind {
     End { unread: u32 },
     AllRead,
+    /// So many files were marked with their folder.
+    Read { files: u32 },
+    NotRead { files: u32 },
     Latest,
     Moved,
     Kept,
@@ -303,6 +330,8 @@ pub struct Snapshot {
     pub added: u32,
     pub removed: u32,
     pub open: Option<OpenItem>,
+    /// The page of the merge request, if it is on the screen instead.
+    pub talk: Option<TalkItem>,
     /// Scroll to `reveal` when this changes.
     pub reveal_serial: u64,
     pub reveal: RevealTarget,
@@ -402,6 +431,7 @@ impl ThreadItem {
             at: LineItem { old: t.old, line: t.line },
             has_moved: t.moved,
             is_of_file: t.of_file,
+            file: t.file.clone(),
             can_resolve: t.can_resolve,
             is_resolved: t.is_resolved,
             is_turning: t.is_turning,
@@ -524,12 +554,25 @@ impl Snapshot {
                 removed: document.as_ref().map_or(0, |d| d.0.facts.removed),
                 document,
                 read: o.read,
+                folder_read: o.folder_read,
                 again: o.again,
                 position: o.position,
                 takes_comments: o.takes_comments,
                 drafts: o.drafts.iter().map(|d| LineItem { old: d.0, line: d.1 }).collect(),
                 comment: o.comment.as_ref().map(Into::into),
                 threads: o.threads.iter().map(|t| ThreadItem::new(t, v.user.as_deref())).collect(),
+            }),
+            talk: v.talk.as_ref().map(|t| TalkItem {
+                title: t.about.title.clone(),
+                author: t.about.author.clone(),
+                time: t.about.time,
+                source: t.about.source.clone(),
+                target: t.about.target.clone(),
+                text: t.is_known.then(|| t.about.text.clone()),
+                threads: t.threads.iter().map(|x| ThreadItem::new(x, v.user.as_deref())).collect(),
+                comment: t.comment.as_ref().map(Into::into),
+                has_draft: t.has_draft,
+                trouble: t.trouble.as_ref().map(Into::into),
             }),
             reveal_serial: v.reveal.serial,
             reveal: match v.reveal.target {
@@ -551,6 +594,8 @@ impl Snapshot {
             toast: v.toast.map(|t| match t.1 {
                 app::Toast::End { unread } => ToastKind::End { unread },
                 app::Toast::AllRead => ToastKind::AllRead,
+                app::Toast::Read { files } => ToastKind::Read { files },
+                app::Toast::NotRead { files } => ToastKind::NotRead { files },
                 app::Toast::Latest => ToastKind::Latest,
                 app::Toast::Moved => ToastKind::Moved,
                 app::Toast::Kept => ToastKind::Kept,

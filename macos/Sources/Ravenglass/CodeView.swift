@@ -50,6 +50,8 @@ final class CodeView: NSView, PageEvents, Styled {
     /// Threads that were on the screen, and how each is drawn.
     private(set) var threads: [String: ThreadBox] = [:]
     private var fits: [String: ThreadBox.Fit] = [:]
+    /// The page of the merge request's project.
+    var project: URL?
     /// The thread that was just clicked: its line is the one that stays.
     private var holdThread: String?
 
@@ -869,7 +871,7 @@ final class CodeView: NSView, PageEvents, Styled {
     private func fit(_ t: ThreadItem) -> ThreadBox.Fit {
         let isAnswered = state.comment?.reply == t.id
         if let f = fits[t.id], f.item == t, f.isAnswered == isAnswered, f.width == boxWidth, CACurrentMediaTime() - f.time < 60 { return f }
-        let f = ThreadBox.fit(t, isAnswered: isAnswered, width: boxWidth)
+        let f = ThreadBox.fit(t, isAnswered: isAnswered, width: boxWidth, project: project)
         fits[t.id] = f
         return f
     }

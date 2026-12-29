@@ -35,6 +35,8 @@ struct Shell {
     /// Questions about its threads, and about who approved it.
     pages: Vec<Request<WebOp>>,
     approvals: Vec<Request<WebOp>>,
+    /// And about the request itself.
+    abouts: Vec<Request<WebOp>>,
 }
 
 fn files(list: &[(&'static str, &str)]) -> Files {
@@ -47,7 +49,7 @@ fn id(text: &str) -> String {
 
 impl Shell {
     fn new(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
-        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![], approvals: vec![] }
+        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![], approvals: vec![], abouts: vec![] }
     }
 
     fn opened(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
@@ -77,6 +79,7 @@ impl Shell {
                 Effect::Git(r) => self.git(r),
                 Effect::Web(r) if r.operation.path.contains("discussions?") => self.pages.push(r),
                 Effect::Web(r) if r.operation.path.ends_with("approvals") => self.approvals.push(r),
+                Effect::Web(r) if r.operation.path == "projects/shop%2Fweb/merge_requests/1" => self.abouts.push(r),
                 Effect::Web(r) => self.asked.push(r),
                 Effect::Watch(r) => self.watch = Some(r),
                 Effect::Time(r) => self.sleeping.push(r),
@@ -184,8 +187,11 @@ impl Shell {
 
     /// GitLab answers the first question that has this in it.
     fn answer(&mut self, what: &str, status: u16, body: &str) {
-        let i = self.asked.iter().position(|r| r.operation.path.contains(what)).unwrap_or_else(|| panic!("nobody asked {what}"));
-        let mut r = self.asked.remove(i);
+        // A request that is chosen is asked about in the same words.
+        let mut r = match self.asked.iter().position(|r| r.operation.path.contains(what)) {
+            Some(i) => self.asked.remove(i),
+            None => self.abouts.pop().filter(|r| r.operation.path.contains(what)).unwrap_or_else(|| panic!("nobody asked {what}")),
+        };
         let more = self.core.resolve(&mut r, WebAnswer { status, body: body.into(), never_left: status == 0 && body == "no way", ..WebAnswer::default() }).unwrap();
         self.run(more);
     }
@@ -205,8 +211,9 @@ impl Shell {
         self.core.view()
     }
 
+    /// Files and folders, without the page of the request.
     fn rows(&self) -> Vec<String> {
-        self.view().rows.iter().map(|r: &TreeRow| format!("{}{}{}", if r.changed { "" } else { "~" }, r.path, if r.read { " +" } else if r.again { " ?" } else { "" })).collect()
+        self.view().rows.iter().filter(|r| !r.path.is_empty()).map(|r: &TreeRow| format!("{}{}{}", if r.changed { "" } else { "~" }, r.path, if r.read { " +" } else if r.again { " ?" } else { "" })).collect()
     }
 
     /// The open file, its current change, and where the screen goes.
@@ -327,7 +334,7 @@ fn what_was_read_leaves_the_list() {
     s.send(Event::StepFile { forward: false });
     assert_eq!(s.at().0, "b.rs");
     s.send(Event::ShowRead(true));
-    assert_eq!(s.rows(), ["a", "a/x.rs +", "b.rs", "c.rs"]);
+    assert_eq!(s.rows(), ["a +", "a/x.rs +", "b.rs", "c.rs"]);
     s.send(Event::StepFile { forward: false });
     assert_eq!(s.at().0, "a/x.rs");
     s.send(Event::StepFile { forward: true });
@@ -349,6 +356,69 @@ fn what_was_read_leaves_the_list() {
     s.kept = kept;
     s.send(Event::Open { path: "/r".into(), range: None });
     assert!(s.view().show_read);
+}
+
+#[test]
+fn a_folder_is_read_at_once() {
+    let main = [("a.rs", "1\n"), ("t/one.rs", "1\n"), ("t/u/still.rs", "1\n"), ("t/u/two.rs", "1\n"), ("tt.rs", "1\n")];
+    let disk = [("a.rs", "2\n"), ("t/one.rs", "2\n"), ("t/u/still.rs", "1\n"), ("t/u/two.rs", "2\n"), ("tt.rs", "2\n")];
+    let mut s = Shell::reading(&main, &disk);
+    let toast = |s: &Shell| s.view().toast.map(|t| t.1);
+    assert_eq!(s.rows(), ["t", "t/u", "t/u/two.rs", "t/one.rs", "a.rs", "tt.rs"]);
+    s.send(Event::SetRead { path: "t/one.rs".into(), read: true });
+    // All below it, and only that; what was read already isn't counted.
+    s.send(Event::SetFolderRead { path: "t".into(), read: true });
+    assert_eq!((s.rows(), s.view().read, toast(&s)), (vec!["a.rs".to_string(), "tt.rs".into()], 3 - 1, Some(Toast::Read { files: 1 })));
+    s.send(Event::ShowRead(true));
+    assert_eq!(s.rows(), ["t +", "t/u +", "t/u/two.rs +", "t/one.rs +", "a.rs", "tt.rs"]);
+    s.send(Event::Select("t/one.rs".into()));
+    assert!(s.view().open.unwrap().folder_read);
+    s.send(Event::SetFolderRead { path: "t/u".into(), read: false });
+    assert_eq!((s.rows(), toast(&s)), (["t", "t/u", "t/u/two.rs", "t/one.rs +", "a.rs", "tt.rs"].map(String::from).to_vec(), Some(Toast::NotRead { files: 1 })));
+    s.send(Event::SetFolderRead { path: "t".into(), read: true });
+    // The agent writes in it: that file has to be read.
+    s.write("t/u/two.rs", Some("3\n"));
+    assert_eq!(s.rows(), ["t", "t/u", "t/u/two.rs ?", "t/one.rs +", "a.rs", "tt.rs"]);
+    // There is nothing of the kind.
+    s.send(Event::SetFolderRead { path: "a.rs".into(), read: true });
+    assert_eq!(s.view().read, 1);
+}
+
+#[test]
+fn a_folder_is_read_before_its_files_are_here() {
+    let mut s = Shell::new(&[("a.rs", "1\n"), ("t/one.rs", "1\n"), ("t/two.rs", "1\n")], &[("a.rs", "2\n"), ("t/one.rs", "2\n"), ("t/two.rs", "2\n")]);
+    s.hold = true;
+    s.send(Event::Open { path: "/r".into(), range: None });
+    s.send(Event::Begin);
+    s.send(Event::SetFolderRead { path: "t".into(), read: true });
+    assert_eq!((s.view().read, s.view().toast.map(|t| t.1)), (0, Some(Toast::Read { files: 2 })));
+    // Twice is once.
+    s.send(Event::SetFolderRead { path: "t".into(), read: true });
+    assert_eq!(s.view().toast.map(|t| t.1), Some(Toast::Read { files: 2 }));
+    s.release();
+    assert_eq!((s.rows(), s.view().read), (vec!["a.rs".to_string()], 2));
+}
+
+#[test]
+fn all_folders_close_and_open() {
+    let main = [("a/b/x.rs", "1\n"), ("a/y.rs", "1\n"), ("c/still.rs", "1\n"), ("d/z.rs", "1\n")];
+    let mut s = Shell::reading(&main, &[("a/b/x.rs", "2\n"), ("a/y.rs", "2\n"), ("c/still.rs", "1\n"), ("d/z.rs", "2\n")]);
+    let all = ["a", "a/b", "a/b/x.rs", "a/y.rs", "d", "d/z.rs"];
+    assert_eq!(s.rows(), all);
+    s.send(Event::ToggleFolders);
+    assert_eq!(s.rows(), ["a", "d"]);
+    // Of those only the one with the next file opens.
+    s.send(Event::StepFile { forward: true });
+    assert_eq!((s.at().0, s.rows()), ("a/y.rs".into(), ["a", "a/b", "a/y.rs", "d"].map(String::from).to_vec()));
+    s.send(Event::ToggleFolders);
+    s.send(Event::ToggleFolders);
+    assert_eq!(s.rows(), all);
+    // With all files in the list, all of it.
+    s.send(Event::ShowAll(true));
+    assert_eq!(s.rows().iter().filter(|r| r.starts_with("~")).count(), 1);
+    s.send(Event::ToggleFolders);
+    s.send(Event::ToggleFolders);
+    assert_eq!(s.rows(), ["a", "a/b", "a/b/x.rs", "a/y.rs", "~c", "~c/still.rs", "d", "d/z.rs"]);
 }
 
 #[test]
@@ -957,7 +1027,9 @@ fn threads_of_the_request_are_at_their_lines() {
     assert_eq!(s.said(), [(1, false, vec!["Why?".to_string()]), (2, false, vec!["done?".into(), "done".into()])]);
     let o = s.view().open.unwrap();
     assert_eq!((o.threads[0].is_unfolded, o.threads[1].is_unfolded, &*o.threads[0].notes[0].author, o.threads[0].notes[0].time), (true, false, "BEA", 1_796_119_200));
-    assert_eq!(s.counted(), [("a.rs".to_string(), 1, false), ("b.rs".into(), 1, false)]);
+    // The picture and the line that is nowhere here are on the page; what
+    // nobody can resolve isn't counted.
+    assert_eq!(s.counted(), [(TALK.to_string(), 2, false), ("a.rs".into(), 1, false), ("b.rs".into(), 1, false)]);
     // Folded and unfolded.
     s.send(Event::ToggleThread("t1".into()));
     s.send(Event::ToggleThread("t2".into()));
@@ -1131,18 +1203,21 @@ fn an_answer_brings_a_read_file_back() {
 }
 
 #[test]
-fn only_what_is_about_a_file_is_a_thread() {
+fn a_thread_is_about_a_line_a_file_or_the_request() {
     let wire = |position: &str| format!(r#"[{{"id":"t","notes":[{{"id":4,"body":"x","author":null,"system":false,"position":{position}}}]}}]"#);
     let of = |kind: &str, more: &str| wire(&format!(r#"{{"position_type":"{kind}","base_sha":"{COMMIT}","start_sha":"{COMMIT}","head_sha":"{COMMIT}","old_path":"a.rs","new_path":"b.rs"{more}}}"#));
-    let read = |body: &str| requests::read_threads(body.as_bytes()).map(|(n, t)| (n, t.into_iter().map(|t| (t.spot.old_path, t.spot.new_path, t.spot.old_line, t.spot.new_line)).collect::<Vec<_>>()));
-    let at = |old, new| Some((1, vec![("a.rs".to_string(), "b.rs".to_string(), old, new)]));
+    let read = |body: &str| requests::read_threads(body.as_bytes()).map(|(n, t)| (n, t.into_iter().map(|t| t.spot.map(|s| (s.old_path, s.new_path, s.old_line, s.new_line)).ok_or(t.file)).collect::<Vec<_>>()));
+    let at = |old, new| Some((1, vec![Ok(("a.rs".to_string(), "b.rs".to_string(), old, new))]));
     assert_eq!(read(&of("text", r#","old_line":3,"new_line":null"#)), at(Some(3), None));
     assert_eq!(read(&of("file", "")), at(None, None));
-    // A picture, a line that isn't there, nothing, and a name git could take
-    // for something else.
-    for other in [of("image", r#","x":1"#), of("text", ""), wire("null"), of("text", r#","new_line":1"#).replace(COMMIT, "--output=x")] {
-        assert_eq!(read(&other), Some((1, vec![])));
+    // A picture, a line that isn't there, and a name git could take for
+    // something else: only the file is known.
+    for other in [of("image", r#","x":1"#), of("text", ""), of("text", r#","new_line":1"#).replace(COMMIT, "--output=x")] {
+        assert_eq!(read(&other), Some((1, vec![Err(Some("b.rs".to_string()))])));
     }
+    assert_eq!(read(&wire("null")), Some((1, vec![Err(None)])));
+    // GitLab's own words are none of ours.
+    assert_eq!(read(&wire("null").replace("\"system\":false", "\"system\":true")), Some((1, vec![])));
     assert_eq!((read("<html>"), read("[]")), (None, Some((0, vec![]))));
 }
 
@@ -1304,4 +1379,200 @@ fn what_was_read_is_approved() {
     s.threads(200, &[]);
     s.approved(404, false, false, &[]);
     assert_eq!(who(&s), None);
+}
+
+/// A thread about the whole request; one that isn't `open` can't be resolved.
+fn remark(id: &str, open: bool, notes: &[(u64, &str, &str)]) -> String {
+    let note = |(n, user, text): &(u64, &str, &str)| serde_json::json!({ "id": n, "type": null, "body": text, "author": { "name": user.to_uppercase(), "username": user }, "created_at": "2026-12-01T10:00:00.000Z", "system": false, "resolvable": open, "resolved": false });
+    serde_json::json!({ "id": id, "individual_note": !open, "notes": notes.iter().map(note).collect::<Vec<_>>() }).to_string()
+}
+
+impl Shell {
+    /// GitLab says what the request is.
+    fn described(&mut self, title: &str, text: Option<&str>) {
+        let mut r = self.abouts.pop().expect("nobody asked what it is");
+        let body = serde_json::json!({ "iid": 1, "title": title, "description": text, "author": { "name": "Bea", "username": "bea" }, "created_at": "2026-12-01T10:00:00.000Z", "source_branch": "cards", "target_branch": "main" }).to_string();
+        let more = self.core.resolve(&mut r, WebAnswer { status: 200, body: body.into(), ..WebAnswer::default() }).unwrap();
+        self.run(more);
+    }
+
+    fn talk(&self) -> TalkView {
+        let v = self.view();
+        assert!(v.open.is_none());
+        v.talk.expect("the page isn't open")
+    }
+
+    /// What is written on the page.
+    fn remarks(&self) -> Vec<Vec<String>> {
+        self.talk().threads.iter().map(|t| t.notes.iter().map(|n| n.text.clone()).collect()).collect()
+    }
+
+    /// The first row: whether it is picked, has news, threads, a draft.
+    fn talk_row(&self) -> (bool, bool, u32, bool) {
+        let v = self.view();
+        assert_eq!((&*v.rows[0].path, v.rows.iter().filter(|r| r.path.is_empty()).count()), (TALK, 1));
+        (v.rows[0].picked, v.rows[0].again, v.rows[0].threads, v.rows[0].written)
+    }
+}
+
+#[test]
+fn the_page_of_the_request_is_before_the_files() {
+    let (main, disk) = ([("a.rs", "one\n"), ("b.rs", "one\n")], [("a.rs", "two\n"), ("b.rs", "two\n")]);
+    let mut s = in_request(&main, &disk);
+    // A review begins with the code, as ever.
+    assert_eq!((s.at().0.as_str(), s.talk_row()), ("a.rs", (false, false, 0, false)));
+    s.send(Event::StepFile { forward: false });
+    assert_eq!(s.talk_row(), (true, false, 0, false));
+    // Till GitLab says more, its name is known.
+    assert_eq!((s.talk().is_known, s.talk().threads.len()), (false, 0));
+    s.threads(200, &[]);
+    s.described("Gift cards", None);
+    assert_eq!((s.talk().is_known, s.talk().about.title.as_str(), s.talk().about.text.as_str()), (true, "Gift cards", ""));
+    assert_eq!(s.view().request.unwrap().title, "Gift cards");
+    // There is nothing before it, and after it comes the first file.
+    s.send(Event::StepFile { forward: false });
+    s.step(false, 0, 0);
+    assert!(s.view().talk.is_some());
+    s.step(true, 0, 0);
+    assert_eq!((s.at().0.as_str(), s.view().talk), ("a.rs", None));
+    s.send(Event::Back);
+    assert!(s.view().talk.is_some());
+    s.send(Event::StepFile { forward: true });
+    s.send(Event::StepFile { forward: true });
+    assert_eq!(s.at().0, "b.rs");
+    s.send(Event::Back);
+    assert_eq!(s.at().0, "a.rs");
+    // The agent writes: nobody is taken away from the page.
+    s.send(Event::Select(TALK.into()));
+    s.write("a.rs", Some("three\n"));
+    assert!(s.view().talk.is_some());
+    // It isn't read or unread: Return goes on to what is left to read.
+    s.send(Event::ReadAndNext);
+    assert_eq!((s.at().0.as_str(), s.view().read), ("a.rs", 0));
+    s.send(Event::ReadAndNext);
+    s.send(Event::ReadAndNext);
+    assert_eq!((s.view().read, s.view().rows.len()), (2, 1));
+    // It is there the next time, too.
+    s.send(Event::Select(TALK.into()));
+    s.send(Event::Quitting);
+    s.send(Event::Open { path: "/r".into(), range: None });
+    assert!(s.view().talk.is_some());
+    // Nor is it among the files that are found by a name.
+    s.send(Event::Palette(PaletteInput::Files));
+    assert!(s.view().palette.unwrap().rows.iter().all(|r| !matches!(r, PaletteRow::File { path, .. } if path.is_empty())));
+}
+
+#[test]
+fn a_folder_without_a_request_has_no_page() {
+    let mut s = Shell::reading(&[("a.rs", "one\n")], &[("a.rs", "two\n")]);
+    s.send(Event::Select(TALK.into()));
+    s.send(Event::StepFile { forward: false });
+    assert_eq!((s.at().0.as_str(), s.rows()), ("a.rs", vec!["a.rs".to_string()]));
+}
+
+#[test]
+fn what_is_said_about_the_whole_request_is_on_its_page() {
+    let mut s = in_request(&[("a.rs", "one\n")], &[("a.rs", "two\n")]);
+    let line = thread("l", "a.rs", (None, Some(1)), false, &[(3, "bea", "here")]);
+    let (first, second) = (remark("r", false, &[(1, "bea", "Ready")]), remark("q", true, &[(2, "bea", "Why now?")]));
+    s.threads(200, &[second.clone(), line.clone(), first.clone()]);
+    s.described("Gift cards", Some("They pay."));
+    // One can be resolved, so one waits; there is something new to read.
+    assert_eq!((s.talk_row(), s.said().len()), ((false, true, 1, false), 1));
+    s.send(Event::Select(TALK.into()));
+    assert_eq!((s.remarks(), s.talk().about.text.as_str()), (vec![vec!["Ready".to_string()], vec!["Why now?".into()]], "They pay."));
+    assert_eq!(s.talk_row(), (true, false, 1, false));
+
+    // What is typed is kept while the reader is elsewhere.
+    s.send(Event::Comment { old: false, line: 0 });
+    s.send(Event::TypeComment("Looks good".into()));
+    s.send(Event::StepFile { forward: true });
+    assert_eq!((s.talk_row(), s.drafts(), s.comment()), ((false, false, 1, true), vec![], None));
+    s.send(Event::Select(TALK.into()));
+    assert_eq!((s.talk().comment, s.talk().has_draft), (None, true));
+    s.send(Event::Comment { old: false, line: 0 });
+    assert_eq!(s.talk().comment.unwrap().text, "Looks good");
+    // It needs no line, so it is on its way at once.
+    s.send(Event::SendComment { turning: false });
+    assert_eq!(s.sent(), ("POST", "discussions", serde_json::json!({ "body": "Looks good" })));
+    let mine = remark("m", true, &[(9, "ann", "Looks good")]);
+    s.answer("discussions", 201, &mine);
+    assert_eq!((s.remarks().len(), s.talk().comment, s.view().toast), (3, None, None));
+    assert_eq!(s.talk_row(), (true, false, 2, false));
+
+    // An answer, which resolves its thread.
+    s.send(Event::Reply("q".into()));
+    s.send(Event::TypeComment("Because of Christmas".into()));
+    s.send(Event::SendComment { turning: true });
+    assert_eq!(s.sent().1, "discussions/q/notes");
+    s.answer("q/notes", 201, r#"{"id":10,"body":"Because of Christmas","author":{"name":"ANN","username":"ann"}}"#);
+    assert_eq!((s.remarks()[1].len(), s.sent()), (2, ("PUT", "discussions/q", serde_json::json!({ "resolved": true }))));
+    // A comment of the user's own is changed there.
+    s.send(Event::Edit { thread: "m".into(), note: 9 });
+    assert_eq!(s.talk().comment.map(|c| (c.text, c.edits)), Some(("Looks good".into(), Some(9))));
+    // A thread of a file isn't there to be answered.
+    s.send(Event::CloseComment);
+    s.send(Event::Reply("l".into()));
+    assert_eq!(s.talk().comment, None);
+
+    // While nobody can see the page, an answer there is news.
+    s.send(Event::Watched(false));
+    s.wake();
+    s.send(Event::Refresh);
+    let more = remark("r", false, &[(1, "bea", "Ready"), (11, "bea", "Ready again")]);
+    s.threads(200, &[more, second, mine, line]);
+    assert!(s.talk_row().1);
+    s.send(Event::Watched(true));
+    assert!(!s.talk_row().1);
+}
+
+#[test]
+fn a_description_that_is_not_to_be_had_is_no_empty_one() {
+    let mut s = in_request(&[("a.rs", "one\n")], &[("a.rs", "two\n")]);
+    s.send(Event::Select(TALK.into()));
+    s.threads(200, &[]);
+    let mut r = s.abouts.pop().unwrap();
+    let more = s.core.resolve(&mut r, WebAnswer { status: 502, ..WebAnswer::default() }).unwrap();
+    s.run(more);
+    assert!(!s.talk().is_known && matches!(s.talk().trouble, Some(CommentTrouble::Unreachable { .. })));
+    s.send(Event::Refresh);
+    s.threads(200, &[]);
+    s.described("Gift cards", Some("They pay."));
+    assert_eq!((s.talk().is_known, s.talk().trouble), (true, None));
+    // Once it is known it stays, whatever comes after.
+    s.send(Event::Refresh);
+    s.threads(500, &[]);
+    assert_eq!((s.talk().is_known, s.talk().about.text), (true, "They pay.".to_string()));
+}
+
+#[test]
+fn a_remark_without_an_answer_is_found_on_the_page() {
+    let mut s = in_request(&[("a.rs", "one\n")], &[("a.rs", "two\n")]);
+    s.threads(200, &[]);
+    s.send(Event::Select(TALK.into()));
+    s.send(Event::Comment { old: false, line: 0 });
+    s.send(Event::TypeComment("Looks good".into()));
+    s.send(Event::SendComment { turning: false });
+    s.answer("discussions", 504, "");
+    assert!(matches!(s.talk().comment.unwrap().trouble, Some(CommentTrouble::Unsure { .. })));
+    // The same words on a line are another comment.
+    s.threads(200, &[thread("l", "a.rs", (None, Some(1)), false, &[(8, "ann", "Looks good")])]);
+    assert!(s.talk().comment.is_some());
+    s.send(Event::Refresh);
+    s.threads(200, &[remark("m", true, &[(9, "ann", "Looks good")])]);
+    assert_eq!((s.talk().comment, s.remarks()), (None, vec![vec!["Looks good".to_string()]]));
+}
+
+#[test]
+fn a_thread_whose_file_is_not_here_is_on_the_page() {
+    let mut s = in_request(&[("a.rs", "one\n"), ("b.bin", "a\0b")], &[("a.rs", "two\n"), ("b.bin", "a\0c")]);
+    let picture = thread("p", "logo.png", (None, Some(1)), false, &[(5, "bea", "Too big")]).replace("\"text\"", "\"image\"");
+    s.threads(200, &[thread("g", "gone.rs", (None, Some(4)), false, &[(4, "bea", "Why?")]), picture, thread("b", "b.bin", (None, Some(1)), false, &[(6, "bea", "What is it?")])]);
+    s.send(Event::Select(TALK.into()));
+    let about: Vec<_> = s.talk().threads.into_iter().map(|t| t.file.unwrap()).collect();
+    assert_eq!((about, s.talk_row().2), (vec!["gone.rs".to_string(), "logo.png".into(), "b.bin".into()], 3));
+    // The file is back: so is the thread.
+    s.disk.insert("gone.rs", "1\n2\n3\n4\n".into());
+    s.send(Event::Refresh);
+    assert_eq!((s.talk().threads.len(), s.counted()), (2, vec![(TALK.to_string(), 2, false), ("gone.rs".to_string(), 1, false)]));
 }

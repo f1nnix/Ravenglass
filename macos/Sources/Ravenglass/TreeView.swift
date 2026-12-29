@@ -13,6 +13,8 @@ struct TreeRow: Equatable {
     var added, removed: Int
     /// Threads that aren't resolved; a comment that isn't sent.
     var threads = 0, isWritten = false
+    /// The page of the merge request, before all files.
+    var isTalk: Bool { path.isEmpty }
 
     /// `ravenglass_ffi::packed::rows`
     static func read(_ data: Data) -> [TreeRow] {
@@ -29,7 +31,7 @@ struct TreeRow: Equatable {
             default: nil
             }
             return TreeRow(
-                path: String(decoding: path, as: UTF8.self), name: String(decoding: path.suffix(v[2]), as: UTF8.self), depth: v[3],
+                path: String(decoding: path, as: UTF8.self), name: path.isEmpty ? tr("Discussion") : String(decoding: path.suffix(v[2]), as: UTF8.self), depth: v[3],
                 isFolder: flags & 1 != 0, isOpen: flags & 2 != 0, isChanged: flags & 4 != 0, isRead: flags & 8 != 0, isAgain: flags & 16 != 0, isPicked: flags & 32 != 0,
                 status: status, added: v[4], removed: v[5], threads: v[7], isWritten: flags & 64 != 0)
         }
@@ -247,6 +249,10 @@ final class TreeView: NSView, PageEvents, Styled {
             }
         }
 
+        @MainActor private func check(_ ctx: CGContext, _ right: CGFloat, _ h: CGFloat) {
+            Symbols.draw(ctx, "checkmark", size: Island.Icon.small, weight: .semibold, colour: Look.now.dim, middle: CGPoint(x: right - 5, y: h / 2))
+        }
+
         @MainActor private func paint(_ r: TreeRow, _ ctx: CGContext) {
             let look = Look.now, shift = CGFloat(r.depth) * Island.Row.indent, h = bounds.height
             var right = bounds.width - Island.Row.count
@@ -258,15 +264,28 @@ final class TreeView: NSView, PageEvents, Styled {
                 ctx.fill(CGRect(x: x, y: 0, width: Island.Stroke.line, height: h))
             }
             ctx.setAlpha(Self.strength(r))
-            if r.isFolder {
+            if r.isTalk {
+                // The bubble says it here as at the files, but it is its icon.
+                Symbols.draw(ctx, "text.bubble", size: Island.Icon.row, colour: r.isWritten ? look.accent : look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2, y: h / 2))
+                if r.isAgain {
+                    ctx.setFillColor(look.accent)
+                    ctx.fillEllipse(in: CGRect(x: right - 8, y: h / 2 - 3, width: 6, height: 6))
+                    right -= 18
+                }
+                if r.threads > 0 { right -= CodePainter.words(ctx, r.threads.formatted(), font: Island.Text.number.font, colour: look.dim, x: right, height: h, right: true) + 8 }
+            } else if r.isFolder {
                 Symbols.draw(ctx, "folder", size: Island.Icon.row, colour: look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2 + shift, y: h / 2))
+                if r.isRead {
+                    check(ctx, right, h)
+                    right -= 18
+                }
             } else if let s = r.status {
                 let shades = s == .added ? look.added : s == .deleted ? look.removed : look.modified
                 ctx.setFillColor(r.isRead ? shades.bar.copy(alpha: 0.35)! : shades.bar)
                 ctx.addPath(CGPath(roundedRect: CGRect(x: Island.Row.icon + Island.Row.iconBox / 2 + shift - 1.5, y: h / 2 - 7, width: 3, height: 14), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
                 ctx.fillPath()
                 if r.isRead {
-                    Symbols.draw(ctx, "checkmark", size: Island.Icon.small, weight: .semibold, colour: look.dim, middle: CGPoint(x: right - 5, y: h / 2))
+                    check(ctx, right, h)
                     right -= 18
                 } else if r.isAgain {
                     ctx.setFillColor(look.accent)
@@ -276,7 +295,7 @@ final class TreeView: NSView, PageEvents, Styled {
                     right -= CodePainter.words(ctx, (r.added + r.removed).formatted(), font: Island.Text.number.font, colour: look.faint, x: right, height: h, right: true) + 8
                 }
             }
-            if r.threads > 0 || r.isWritten {
+            if !r.isTalk, r.threads > 0 || r.isWritten {
                 if r.threads > 1 { right -= CodePainter.words(ctx, r.threads.formatted(), font: Island.Text.number.font, colour: look.dim, x: right, height: h, right: true) + 3 }
                 Symbols.draw(ctx, "text.bubble", size: Island.Icon.small, colour: r.isWritten ? look.accent : look.dim, middle: CGPoint(x: right - 6, y: h / 2))
                 right -= 20
@@ -339,7 +358,7 @@ final class TreeView: NSView, PageEvents, Styled {
         hover = path
         scroll.page.toolTip = i.map { i in
             let r = rows[i], size = Words.size(r.added, r.removed)
-            return [r.path, size.isEmpty ? nil : size, r.threads > 0 ? count("%lld threads", r.threads) : nil, r.isWritten ? tr("A comment isn’t sent") : nil, r.isAgain ? tr("New since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
+            return [r.isTalk ? r.name : r.path, size.isEmpty ? nil : size, r.threads > 0 ? count("%lld threads", r.threads) : nil, r.isWritten ? tr("A comment isn’t sent") : nil, r.isAgain ? tr("New since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
         }
     }
 
@@ -353,8 +372,8 @@ final class TreeView: NSView, PageEvents, Styled {
             e.press = { [weak self] in self?.onPick(r) }
             e.setAccessibilityRole(.row)
             e.setAccessibilityParent(self)
-            let state = r.isFolder ? tr("Folder") : r.isRead ? tr("Read") : r.isAgain ? tr("New since you read it") : r.isChanged ? tr("Changed") : tr("Not changed")
-            e.setAccessibilityLabel("\(r.name), \(state)")
+            let state = r.isFolder ? r.isRead ? "\(tr("Folder")), \(tr("Read"))" : tr("Folder") : r.isRead ? tr("Read") : r.isAgain ? tr("New since you read it") : r.isTalk ? "" : r.isChanged ? tr("Changed") : tr("Not changed")
+            e.setAccessibilityLabel([r.name, state].filter { !$0.isEmpty }.joined(separator: ", "))
             e.setAccessibilitySelected(r.isPicked)
             e.setAccessibilityFrameInParentSpace(NSRect(x: 0, y: bounds.height - (CGFloat(i + 1) * row - scroll.offset), width: bounds.width, height: row))
             return e

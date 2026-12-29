@@ -1,7 +1,7 @@
 //! The review: opening a folder, listing what changed, loading the files,
 //! walking through them, and what was read.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ravenglass_text::{Block, Doc, Facts, GONE, Hunk, Kind, blocks, map_lines};
@@ -11,6 +11,7 @@ use crate::hub::Hub;
 use crate::ops::*;
 use crate::points::{self, PointKind, PointRow};
 use crate::saved::{Closed, Place, Review, Saved};
+use crate::talk::TALK;
 use crate::threads::Threads;
 use crate::tree::Tree;
 use crate::view::{PaletteRow, TreeRow};
@@ -59,6 +60,9 @@ pub enum Toast {
     /// That was the last change; so many files aren't read.
     End { unread: u32 },
     AllRead,
+    /// So many files were marked at once.
+    Read { files: u32 },
+    NotRead { files: u32 },
     /// The merge request is here as it is now; it was, it wasn't.
     Latest,
     Moved,
@@ -150,6 +154,8 @@ pub struct Model {
     pub refused: Option<ListError>,
     pub files: HashMap<Arc<str>, File>,
     pub open: Option<Open>,
+    /// The page of the merge request is on the screen instead of a file.
+    pub talking: bool,
     pub reveal: Reveal,
     pub fold: bool,
     pub all: bool,
@@ -182,6 +188,9 @@ pub struct Model {
     loading: usize,
     weight: usize,
     folders: BTreeMap<String, bool>,
+    /// Marked as read with their folder before their text was here, as they
+    /// were then.
+    reading: BTreeMap<Arc<str>, Change>,
     places: BTreeMap<String, Place>,
     closed: BTreeMap<String, Closed>,
     back: Vec<Arc<str>>,
@@ -228,13 +237,16 @@ impl Model {
             }
             Event::Step { forward, seen } => self.step(forward, seen, out),
             Event::StepFile { forward } => {
-                if let Some(path) = self.neighbour(forward) {
-                    self.show(&path, Want::Left, true, out);
+                match self.neighbour(forward) {
+                    Some(path) => self.show(&path, Want::Left, true, out),
+                    None if !forward => self.show_talk(true, out),
+                    None => {}
                 }
             }
             Event::Back => {
                 while let Some(path) = self.back.pop() {
-                    if self.open.as_ref().is_none_or(|o| o.path != path) && self.exists(&path) {
+                    let is_there = if *path == *TALK { self.has_talk() } else { self.exists(&path) };
+                    if is_there && self.here().as_ref() != Some(&path) {
                         self.show(&path, Want::Left, false, out);
                         break;
                     }
@@ -294,8 +306,13 @@ impl Model {
                     self.stale = true;
                 }
             }
+            Event::ToggleFolders => self.toggle_folders(),
             Event::SetRead { path, read } => {
                 self.set_read(&path, read);
+                self.touch(out);
+            }
+            Event::SetFolderRead { path, read } => {
+                self.set_folder_read(&path, read);
                 self.touch(out);
             }
             Event::ReadAndNext => self.read_and_next(out),
@@ -356,6 +373,7 @@ impl Model {
             Reply::Seats { doc, threads, seats } => self.seats(doc, threads, seats, out),
             Reply::Done { id, answer } => self.done(id, &answer, out),
             Reply::Approval { round, answer } => self.approval_came(round, &answer),
+            Reply::About { round, answer } => self.about_came(round, &answer, out),
             Reply::Changed => self.list(out),
             Reply::Slept(Nap::Save) => {
                 self.nap = false;
@@ -559,6 +577,7 @@ impl Model {
         if self.range.as_ref() != Some(&range) {
             let kept = self.saved.find(listing.repo.branch.as_deref(), Some(&range)).cloned();
             self.files.clear();
+            self.reading.clear();
             self.weight = 0;
             self.back.clear();
             match kept {
@@ -571,7 +590,8 @@ impl Model {
                     self.whole = r.whole;
                     (self.all, self.show_read, self.fold) = (r.all, r.show_read, r.fold);
                     self.open = None;
-                    if let Some(path) = r.open.filter(|_| self.phase == Phase::Review) {
+                    self.talking = r.open.as_deref() == Some(TALK) && self.saved.request.is_some();
+                    if let Some(path) = r.open.filter(|p| self.phase == Phase::Review && *p != TALK) {
                         self.open = Some(Open { path: path.into(), doc: None, current: None, old: BTreeSet::new(), gaps: BTreeSet::new(), closed: BTreeSet::new(), shown: BTreeSet::new(), want: Want::Left, going: false });
                     }
                 }
@@ -582,7 +602,7 @@ impl Model {
                     self.places.clear();
                     self.closed.clear();
                     self.whole.clear();
-                    self.open = None;
+                    (self.open, self.talking) = (None, false);
                 }
             }
             self.range = Some(range);
@@ -613,7 +633,7 @@ impl Model {
                     None => self.start(out),
                 }
             }
-            None if self.phase == Phase::Review => self.start(out),
+            None if self.phase == Phase::Review && !self.talking => self.start(out),
             None => {}
         }
         self.pump(out);
@@ -687,6 +707,10 @@ impl Model {
                 let keep = self.weight < WEIGHT || self.open.as_ref().is_some_and(|o| o.path == path);
                 self.files.insert(path.clone(), File { loaded: file.change.clone(), facts: Some(facts), doc: keep.then(|| loaded.doc.clone()) });
                 self.stale = true;
+                if self.reading.remove(&path).is_some_and(|c| Some(&c) == file.change.as_ref()) {
+                    self.set_read(&path, true);
+                    self.touch(out);
+                }
             }
             if self.open.as_ref().is_some_and(|o| o.path == path) {
                 self.replace(loaded.doc, file.before, loaded.map);
@@ -765,21 +789,37 @@ impl Model {
 
     // ----- walking ------------------------------------------------------------------
 
+    /// Where the reader is: a file, or the page of the request.
+    fn here(&self) -> Option<Arc<str>> {
+        if self.talking { Some(TALK.into()) } else { self.open.as_ref().map(|o| o.path.clone()) }
+    }
+
+    /// The reader goes from here `to` another place.
+    pub(crate) fn leave(&mut self, to: &str, remember: bool) {
+        let here = self.here();
+        if here.as_deref() == Some(to) {
+            return;
+        }
+        if let Some(here) = here.filter(|_| remember) {
+            self.back.push(here);
+            let extra = self.back.len().saturating_sub(100);
+            self.back.drain(..extra);
+        }
+        self.put_away();
+    }
+
     fn show(&mut self, path: &str, want: Want, remember: bool, out: &mut Out) {
+        if path == TALK {
+            return self.show_talk(remember, out);
+        }
         let Some(listing) = self.listing.clone() else { return };
         let Some(node) = listing.tree.find(path) else { return };
         if self.open.as_ref().is_some_and(|o| *o.path == *path && o.doc.is_some()) && want == Want::Left {
             return;
         }
         let path = listing.tree.nodes[node as usize].path.clone();
-        if let Some(open) = self.open.as_ref().filter(|o| remember && o.path != path) {
-            self.back.push(open.path.clone());
-            let extra = self.back.len().saturating_sub(100);
-            self.back.drain(..extra);
-        }
-        if self.open.as_ref().is_none_or(|o| o.path != path) {
-            self.put_away();
-        }
+        self.leave(&path, remember);
+        self.talking = false;
         // Its folders are open, and stay so when it is left.
         for folder in listing.tree.folders_of(node) {
             let folder = &listing.tree.nodes[folder as usize];
@@ -848,6 +888,10 @@ impl Model {
     /// in the list.
     fn neighbour(&self, forward: bool) -> Option<Arc<str>> {
         let listing = self.listing.as_ref()?;
+        // The page is before all of them.
+        if self.talking && !forward {
+            return None;
+        }
         let mut seen = listing.changes.iter().filter(|c| !self.is_hidden(&c.path));
         let Some(open) = &self.open else { return seen.next().map(|c| c.path.clone()) };
         let here = listing.tree.find(&open.path)?;
@@ -967,13 +1011,34 @@ impl Model {
         self.stale = true;
     }
 
+    /// A mark is of what a file contains: one whose text isn't here yet
+    /// gets it when it comes.
+    fn set_folder_read(&mut self, path: &str, read: bool) {
+        let Some(listing) = self.listing.clone() else { return };
+        let mut files = 0;
+        for c in listing.tree.folder(path).into_iter().flat_map(|f| listing.changes_in(f)) {
+            let is_here = self.files.get(&c.path).is_some_and(|f| f.loaded.as_ref() == Some(c));
+            let was = self.read.contains_key(&*c.path) || self.reading.remove(&c.path).is_some();
+            if read && !is_here {
+                self.reading.insert(c.path.clone(), c.clone());
+            } else if read != self.read.contains_key(&*c.path) {
+                self.set_read(&c.path, read);
+            }
+            files += u32::from(was != read);
+        }
+        if files > 0 {
+            self.say(if read { Toast::Read { files } } else { Toast::NotRead { files } });
+        }
+    }
+
     fn read_and_next(&mut self, out: &mut Out) {
         if self.phase == Phase::Proposal {
             return self.update(Event::Begin, out);
         }
-        let (Some(listing), Some(open)) = (self.listing.clone(), self.open.as_ref().map(|o| o.path.clone())) else { return };
+        let (Some(listing), Some(open)) = (self.listing.clone(), self.here()) else { return };
         self.set_read(&open, true);
         self.touch(out);
+        // The page isn't in the tree: after it comes the first file.
         let here = listing.tree.find(&open);
         let after = listing.changes.iter().position(|c| listing.tree.find(&c.path) > here).unwrap_or(0);
         let next = listing.changes[after..].iter().chain(&listing.changes[..after]).find(|c| !self.read.contains_key(&*c.path));
@@ -1072,7 +1137,7 @@ impl Model {
             let file = |path: &Arc<str>| PaletteRow::File { path: path.clone(), changed: self.files.contains_key(path) };
             if p.query.trim().is_empty() {
                 // Where the reader was, then what changed.
-                let recent = self.back.iter().rev().filter(|b| self.open.as_ref().is_none_or(|o| o.path != **b));
+                let recent = self.back.iter().rev().filter(|b| ***b != *TALK && self.open.as_ref().is_none_or(|o| o.path != **b));
                 let mut seen = BTreeSet::new();
                 recent.chain(listing.changes.iter().map(|c| &c.path)).filter(|x| seen.insert((*x).clone())).take(100).map(file).collect()
             } else {
@@ -1104,7 +1169,7 @@ impl Model {
             read: self.read.clone(),
             said: self.said.iter().filter(|(p, _)| self.read.contains_key(*p)).map(|(p, n)| (p.clone(), *n)).collect(),
             again: self.again.iter().cloned().collect(),
-            open: self.open.as_ref().map(|o| o.path.to_string()),
+            open: self.here().map(|p| p.to_string()),
             places: self.places.iter().filter(|(p, _)| known(p)).map(|(p, at)| (p.clone(), *at)).collect(),
             closed: self.closed.iter().filter(|(p, _)| known(p)).map(|(p, c)| (p.clone(), c.clone())).collect(),
             whole: self.whole.iter().filter(|p| known(p)).cloned().collect(),
@@ -1121,6 +1186,22 @@ impl Model {
 
     // ----- the rows ---------------------------------------------------------------------
 
+    fn toggle_folders(&mut self) {
+        let Some(listing) = &self.listing else { return };
+        let is_open = !self.rows.iter().any(|r| r.folder && r.open);
+        for n in listing.tree.nodes.iter().filter(|n| n.children.is_some() && (!is_open || self.all || n.changed)) {
+            self.folders.insert(n.path.to_string(), is_open);
+        }
+        self.stale = true;
+    }
+
+    /// The folder of the open file, if all that changed in it is read.
+    pub(crate) fn is_folder_read(&self) -> bool {
+        let (Some(l), Some(o)) = (&self.listing, &self.open) else { return false };
+        let folder = l.tree.find(&o.path).and_then(|n| l.tree.folders_of(n).next());
+        folder.is_some_and(|f| l.changes_in(f).all(|c| self.read.contains_key(&*c.path)))
+    }
+
     fn rebuild_rows(&mut self) {
         let Some(listing) = &self.listing else {
             self.rows = Arc::default();
@@ -1129,6 +1210,8 @@ impl Model {
         let tree: &Tree = &listing.tree;
         let open = self.open.as_ref().map(|o| &*o.path);
         let waiting = self.waiting();
+        // Folders with something left to read.
+        let left: HashSet<u32> = listing.changes.iter().filter(|c| !self.read.contains_key(&*c.path)).filter_map(|c| tree.find(&c.path)).flat_map(|n| tree.folders_of(n)).collect();
         let written: BTreeSet<&str> = self.saved.drafts.iter().filter(|d| self.is_begun(d)).map(|d| &*d.path).collect();
         let rows = tree.rows(self.all, open, &self.folders, |n| self.is_hidden(&n.path)).into_iter().map(|r| {
             let n = &tree.nodes[r.node as usize];
@@ -1144,14 +1227,24 @@ impl Model {
                 status: change.map(|c| c.status),
                 added: facts.added,
                 removed: facts.removed,
-                read: self.read.contains_key(&*n.path),
+                read: if n.children.is_some() { n.changed && !left.contains(&r.node) } else { self.read.contains_key(&*n.path) },
                 again: self.again.contains(&*n.path),
                 picked: open == Some(&*n.path),
                 threads: waiting.get(&n.path).copied().unwrap_or(0),
                 written: written.contains(&*n.path),
             }
         });
-        self.rows = Arc::new(rows.collect());
+        let talk = self.has_talk().then(|| TreeRow {
+            path: TALK.into(),
+            name: TALK.into(),
+            changed: true,
+            picked: self.talking,
+            again: self.has_news(),
+            threads: waiting.get(TALK).copied().unwrap_or(0),
+            written: written.contains(TALK),
+            ..TreeRow::default()
+        });
+        self.rows = Arc::new(talk.into_iter().chain(rows).collect());
     }
 
     /// Where the open file is among the changed ones, from 1; 0: it isn't.

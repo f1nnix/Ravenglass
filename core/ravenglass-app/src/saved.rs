@@ -22,6 +22,9 @@ pub struct Saved {
     /// Comments on it that aren't sent.
     #[serde(default)]
     pub drafts: Vec<Draft>,
+    /// The last note that was seen on the page of the request.
+    #[serde(default)]
+    pub heard: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +40,7 @@ pub struct Review {
     /// Files that changed after they were read, or where somebody answered.
     #[serde(default)]
     pub again: Vec<String>,
+    /// The open file, or `TALK`.
     #[serde(default)]
     pub open: Option<String>,
     #[serde(default)]

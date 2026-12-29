@@ -108,7 +108,8 @@ expect threads
 expect bubbles
 held line 4
 run tail -1 ../../comments | grep -qx '42 deleted "Why not var?"'
-# When all is read, that is the next step.
+# To approve is in the menu of the request, away from what is only for the
+# list.
 do readAndNext:
 wait
 do readAndNext:
@@ -118,14 +119,17 @@ buttons
 light dark
 shot review-approve
 light light
-press Approve
+press Show more actions
+expect menu (Approved by Bea Moss), Approve the Merge Request, -, Get the Latest Version of the Merge Request, Open the Merge Request in the Browser, -, Choose What to Review…, Open in Another Program, Show in Finder
+pick Approve the Merge Request
 until approval mine, Bea Moss
 wait
 expect toast You approved the merge request
 run tail -1 ../../comments | grep -qx '42 approve'
 buttons
 shot review-approved
-press Take your approval back
+press Show more actions
+pick Take Your Approval Back
 until approval can, Bea Moss
 expect toast Your approval is taken back
 # In a narrow list its buttons still have room.

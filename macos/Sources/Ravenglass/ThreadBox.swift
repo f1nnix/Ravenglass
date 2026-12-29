@@ -70,8 +70,8 @@ final class ThreadBox: NSView, Styled {
         return (c.layoutManager!.textStorage!, c.layoutManager!, c)
     }()
 
-    static func fit(_ t: ThreadItem, isAnswered: Bool, width: CGFloat) -> Fit {
-        let string = t.isUnfolded ? NoteText.make(t) : NSAttributedString()
+    static func fit(_ t: ThreadItem, isAnswered: Bool, width: CGFloat, project: URL?) -> Fit {
+        let string = t.isUnfolded ? NoteText.make(t, project: project) : NSAttributedString()
         var height = Island.Button.height
         if t.isUnfolded {
             let (storage, manager, container) = measure
@@ -178,13 +178,13 @@ private final class FoldedThread: Pressable {
 }
 
 /// Text that is read and copied.
-private final class ThreadText: NSTextView, NSTextViewDelegate {
+final class ThreadText: NSTextView, NSTextViewDelegate {
     var onKey: (NSEvent) -> Void = { _ in }
     var onEdit: (UInt64) -> Void = { _ in }
 
     /// Of an older kind, which can be measured without a view.
-    static func container() -> NSTextContainer {
-        let storage = NSTextStorage(), manager = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
+    static func container(_ manager: NSLayoutManager = NSLayoutManager()) -> NSTextContainer {
+        let storage = NSTextStorage(), container = NSTextContainer(size: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
         storage.addLayoutManager(manager)
         manager.addTextContainer(container)
         (container.lineFragmentPadding, container.widthTracksTextView) = (0, false)
@@ -205,6 +205,8 @@ private final class ThreadText: NSTextView, NSTextViewDelegate {
     override init(frame: NSRect, textContainer: NSTextContainer?) { super.init(frame: frame, textContainer: textContainer) }
 
     override func keyDown(with e: NSEvent) { onKey(e) }
+    /// Its words, not how they look here.
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
     /// As the code and the buttons round it.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 

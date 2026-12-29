@@ -6,8 +6,9 @@ import Islands
 import RavenglassRust
 
 @MainActor enum NoteText {
-    /// All of a thread: who, when, and under that what.
-    static func make(_ t: ThreadItem) -> NSAttributedString {
+    /// All of a thread: who, when, and under that what. `project`: its page,
+    /// where its files are.
+    static func make(_ t: ThreadItem, project: URL?) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (i, n) in t.notes.enumerated() {
             if i > 0 { out.append(NSAttributedString(string: "\n")) }
@@ -20,7 +21,7 @@ import RavenglassRust
             }
             head.addAttribute(.paragraphStyle, value: style(before: i > 0 ? Island.Page.between : 0, after: 2), range: NSRange(location: 0, length: head.length))
             out.append(head)
-            out.append(body(n.text))
+            out.append(body(n.text, project))
         }
         return out
     }
@@ -31,13 +32,13 @@ import RavenglassRust
 
     /// What has to be known about its place.
     static func about(_ t: ThreadItem) -> [String] {
-        [t.isOfFile ? tr("about the whole file") : t.hasMoved ? tr("the line has changed since") : nil, t.isResolved ? tr("resolved") : nil].compactMap { $0 }
+        [t.file.map { tr("about %@", $0) }, t.isOfFile ? tr("about the whole file") : t.hasMoved ? tr("the line has changed since") : nil, t.isResolved ? tr("resolved") : nil].compactMap { $0 }
     }
 
     /// Its beginning, for a row.
     static func line(_ n: NoteItem) -> String {
         let first = n.text.split(whereSeparator: \.isNewline).first { !isFence($0) } ?? ""
-        return prose(String(first)).string.trimmingCharacters(in: .whitespaces)
+        return prose(String(first), nil).string.trimmingCharacters(in: .whitespaces)
     }
 
     private static func style(before: CGFloat = 0, after: CGFloat = 0) -> NSParagraphStyle {
@@ -51,13 +52,13 @@ import RavenglassRust
         return l.hasPrefix("```") || l.hasPrefix("~~~")
     }
 
-    private static func body(_ text: String) -> NSAttributedString {
+    private static func body(_ text: String, _ project: URL?) -> NSAttributedString {
         let out = NSMutableAttributedString(), lines = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
         var part: [Substring] = [], isCode = false
         let end = {
             guard !part.isEmpty else { return }
             if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: plain)) }
-            out.append(isCode ? NSAttributedString(string: part.joined(separator: "\n"), attributes: code) : prose(part.joined(separator: "\n")))
+            out.append(isCode ? NSAttributedString(string: part.joined(separator: "\n"), attributes: code) : prose(part.joined(separator: "\n"), project))
             part = []
         }
         for l in lines {
@@ -77,7 +78,7 @@ import RavenglassRust
     private static var plain: [NSAttributedString.Key: Any] { [.font: Island.Text.row.font, .foregroundColor: Look.now.text.ns, .paragraphStyle: style()] }
     private static var code: [NSAttributedString.Key: Any] { [.font: Island.Text.code.font, .foregroundColor: Look.now.text.ns, .paragraphStyle: style()] }
 
-    private static func prose(_ s: String) -> NSAttributedString {
+    private static func prose(_ s: String, _ project: URL?) -> NSAttributedString {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let read = try? AttributedString(markdown: s, options: options) else { return NSAttributedString(string: s, attributes: plain) }
         let out = NSMutableAttributedString()
@@ -88,23 +89,30 @@ import RavenglassRust
             if intent.contains(.stronglyEmphasized) { a[.font] = Island.Text.rowStrong.font }
             if intent.contains(.emphasized), let f = a[.font] as? NSFont { a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
             if intent.contains(.strikethrough) { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let link = (r.link ?? r.imageURL).flatMap(safe) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
-            out.append(NSAttributedString(string: String(read[r.range].characters), attributes: a))
+            if let link = (r.link ?? r.imageURL).flatMap({ safe($0, project) }) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
+            let words = String(read[r.range].characters)
+            out.append(NSAttributedString(string: words == "\u{FFFC}" ? tr("Picture") : words, attributes: a))
         }
-        // An address that is written as it is.
+        link(out)
+        return out
+    }
+
+    /// An address that is written as it is leads there too.
+    static func link(_ out: NSMutableAttributedString) {
         let all = NSRange(location: 0, length: out.length)
         addresses?.enumerateMatches(in: out.string, range: all) { m, _, _ in
-            guard let m, let link = m.url.flatMap(safe), out.attribute(.link, at: m.range.location, effectiveRange: nil) == nil else { return }
+            guard let m, let link = m.url.flatMap({ safe($0) }), out.attribute(.link, at: m.range.location, effectiveRange: nil) == nil else { return }
             out.addAttributes([.link: link, .foregroundColor: Look.now.accent.ns], range: m.range)
         }
-        return out
     }
 
     /// One for all: to make it takes longer than to read a note.
     private static let addresses = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// Somebody else wrote it: it may lead to a page, never into a program.
-    private static func safe(_ url: URL) -> URL? {
-        ["http", "https"].contains(url.scheme?.lowercased()) && url.host() != nil ? url : nil
+    /// What was added to a comment is beside its project.
+    static func safe(_ url: URL, _ project: URL? = nil) -> URL? {
+        if let project, url.scheme == nil, url.host() == nil, url.path().hasPrefix("/uploads/"), !url.path().contains("..") { return URL(string: project.absoluteString + url.path()) }
+        return ["http", "https"].contains(url.scheme?.lowercased()) && url.host() != nil ? url : nil
     }
 }

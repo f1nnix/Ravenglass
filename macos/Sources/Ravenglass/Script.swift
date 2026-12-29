@@ -10,6 +10,9 @@
 //   click X Y [N]          N times; also: drag X Y X Y, point X Y, wheel X Y D
 //   press NAME             click in the middle of the button called so
 //   buttons                every button that is seen gets the clicks on it
+//   menu X Y               the menu of what is there; a button's is asked for
+//                          with press. `expect menu …`: what is in it
+//   pick TITLE             an item of that menu
 //   panel                  the system's open panel is here; cancel it
 //   choose PATH            from now on it isn't asked: this is the answer
 //   front                  the program is in front again
@@ -22,7 +25,9 @@
 //   wait [MS]              till everything stands still, or so long
 //   until WHAT VALUE       changed 3, read 1, path a.swift, current 2, doc new
 //   hold / held            remember where the rows are / nothing has moved:
-//                          `held tree`, `held code`, `held line N`
+//                          `held tree`, `held code`, `held line N`; on the
+//                          page of a merge request `held talk`, or only its
+//                          `head`, its `box`, the N-th of its threads
 //   expect WHAT VALUE      as `until`, but now; also: selected TEXT, text TEXT
 //   shot NAME              a picture of the window
 //   size W H, theme ID, light light|dark, scale POINTS
@@ -37,13 +42,15 @@ import RavenglassRust
     nonisolated static let file = ProcessInfo.processInfo.environment["RAVENGLASS_SCRIPT"]
     nonisolated static var isOn: Bool { file != nil }
     private static var running: Script?
+    /// The menu that would be on the screen: the system's waits for a person.
+    static var menu: NSMenu?
 
     private var window: ReviewWindow
     private let folder: String
     private var failed = 0
     private var line = "" { didSet { watchdog(line) } }
     private var limit: DispatchSourceTimer?
-    private var tree: [String: CGFloat] = [:], code: [RowKey: CGFloat] = [:]
+    private var tree: [String: CGFloat] = [:], code: [RowKey: CGFloat] = [:], talk: [String: CGFloat] = [:]
     private var document: UInt64 = 0
     private var takes = 0
     private var isTimed = false
@@ -146,12 +153,24 @@ import RavenglassRust
         case "buttons":
             // Its middle, and near its ends. Asked of the whole window: the
             // system's title bar lies over what we draw.
-            for b in buttons {
+            // Those that are scrolled away are under what they are scrolled under.
+            for b in buttons where b.visibleRect.contains(NSPoint(x: b.bounds.midX, y: b.bounds.midY)) {
                 for x in [0.1, 0.5, 0.9] {
                     let p = b.convert(NSPoint(x: b.bounds.width * x, y: b.bounds.midY), to: nil), v = window.contentView?.superview?.hitTest(p)
                     check(v === b, "\(b.accessibilityLabel() ?? "?") is under \(v.map { "\(type(of: $0))" } ?? "nothing")")
                 }
             }
+        case "menu":
+            let p = NSPoint(x: n[0], y: window.frame.height - n[1]), e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            Self.menu = e.flatMap { e in window.contentView?.superview?.hitTest(p)?.menu(for: e) }
+            check(Self.menu != nil, "there is none")
+        case "pick":
+            guard let m = Self.menu, let i = m.items.firstIndex(where: { $0.title == rest }) else { return check(false, "there are \(value("menu"))") }
+            m.update()
+            check(m.items[i].isEnabled, "it is disabled")
+            m.performActionForItem(at: i)
+            Self.menu = nil
+            await settle()
         case "panel":
             let begin = CACurrentMediaTime()
             while !(NSApp.modalWindow is NSOpenPanel), CACurrentMediaTime() - begin < 5 { await turn() }
@@ -196,7 +215,7 @@ import RavenglassRust
         case "expect":
             let wanted = words.dropFirst(2).joined(separator: " "), is_ = value(words[1]).trimmingCharacters(in: .whitespaces)
             check(is_ == wanted, "it is \(is_)")
-        case "hold": (tree, code, document) = (window.tree.picture, seen, window.code.doc?.id ?? 0)
+        case "hold": (tree, code, talk, document) = (window.tree.picture, seen, window.talk.picture, window.code.doc?.id ?? 0)
         case "held": held(words)
         case "shot":
             await settle()
@@ -246,7 +265,7 @@ import RavenglassRust
     }
 
     private func value(_ what: String) -> String {
-        let s = window.state, o = s?.open
+        let s = window.state, o = s?.open, c = window.writing, threads = o?.threads ?? s?.talk?.threads ?? []
         return switch what {
         case "stage": "\(s?.stage ?? .empty)"
         case "changed": "\(s?.changed ?? 0)"
@@ -263,7 +282,7 @@ import RavenglassRust
         // Below 0: empty room over the first row.
         case "list": "\(Int(window.tree.scroll.offset.rounded()))"
         case "rows": "\(window.tree.rows.count)"
-        case "files": window.tree.rows.filter { !$0.isFolder }.map(\.path).joined(separator: " ")
+        case "files": window.tree.rows.filter { !$0.isFolder && !$0.isTalk }.map(\.path).joined(separator: " ")
         case "selected": window.code.selectedText ?? ""
         case "text": window.code.doc.map { d in (0..<min(d.new.count, 1)).map(d.new.string).joined() } ?? ""
         case "top": "\(window.code.sight.top)"
@@ -283,19 +302,26 @@ import RavenglassRust
         case "title": window.title
         // The box under a line: what is typed, what stands in it before that,
         // what is said about it, which line it is under.
-        case "comment": o?.comment == nil ? "" : window.code.box.typed.replacingOccurrences(of: "\n", with: "|")
-        case "hint": o?.comment == nil ? "" : window.code.box.hinted
-        case "comment-says": o?.comment == nil ? "" : window.code.box.says
-        case "comment-at": o?.comment.map { "\($0.at.old ? "old " : "")\($0.at.line)" } ?? ""
+        case "comment": c == nil ? "" : window.box.typed.replacingOccurrences(of: "\n", with: "|")
+        case "hint": c == nil ? "" : window.box.hinted
+        case "comment-says": c == nil ? "" : window.box.says
+        case "comment-at": c.map { "\($0.at.old ? "old " : "")\($0.at.line)" } ?? ""
         case "drafts": o?.drafts.map { "\($0.old ? "old " : "")\($0.line)" }.joined(separator: ",") ?? ""
         // Threads of the file: the line, who says what; and the files with some.
-        case "threads": o?.threads.map { t in "\(t.at.old ? "old " : "")\(t.at.line)\(t.isResolved ? " resolved" : "")\(t.isUnfolded ? "" : " folded") " + t.notes.map { "\($0.author): \($0.text.replacingOccurrences(of: "\n", with: "|"))" }.joined(separator: " / ") }.joined(separator: "; ") ?? ""
+        case "threads": threads.map { t in "\(t.at.old ? "old " : "")\(t.at.line)\(t.isResolved ? " resolved" : "")\(t.isUnfolded ? "" : " folded") " + t.notes.map { "\($0.author): \($0.text.replacingOccurrences(of: "\n", with: "|"))" }.joined(separator: " / ") }.joined(separator: "; ")
         // As they are read on the screen.
-        case "thread-says": window.code.threads.values.filter { !$0.isHidden }.sorted { $0.frame.minY < $1.frame.minY }.map(\.says).joined(separator: "; ").replacingOccurrences(of: "\n", with: "|").split(separator: " ").joined(separator: " ")
+        case "thread-says": (window.isTalking ? window.talk.threadsSay : window.code.threads.values.filter { !$0.isHidden }.sorted { $0.frame.minY < $1.frame.minY }.map(\.says)).joined(separator: "; ").replacingOccurrences(of: "\n", with: "|").split(separator: " ").joined(separator: " ")
+        // The page of the merge request: what is over the threads, whether the
+        // list has something new for it, and where it is scrolled to.
+        case "talk": window.isTalking ? window.talk.says.replacingOccurrences(of: "\n", with: "|").replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\u{A0}", with: "").split(separator: " ").joined(separator: " ") : ""
+        case "news": "\(window.tree.rows.first { $0.isTalk }?.isAgain ?? false)"
+        case "talk-offset": "\(Int(window.talk.scroll.offset.rounded()))"
+        // The menu that was asked for last; what can't be chosen in brackets.
+        case "menu": Self.menu.map { m in m.update(); return m.items.map { $0.isSeparatorItem ? "-" : $0.isEnabled ? $0.title : "(\($0.title))" }.joined(separator: ", ") } ?? ""
         case "approval": s?.approval.map { a in ([a.isMine ? "mine" : a.canApprove ? "can" : "cannot"] + a.others).joined(separator: ", ") } ?? ""
         case "chosen": (window.firstResponder as? NSTextView).map { ($0.string as NSString).substring(with: $0.selectedRange()) } ?? ""
         case "bubbles": window.tree.rows.filter { $0.threads > 0 || $0.isWritten }.map { "\($0.name) \($0.threads)\($0.isWritten ? " written" : "")" }.joined(separator: ", ")
-        case "writing": "\(window.code.box.hasFocus)"
+        case "writing": "\(window.box.hasFocus)"
         case "folder": window.folder ?? ""
         case "link": link
         case "copies": Settings.copies.joined(separator: " ")
@@ -337,6 +363,9 @@ import RavenglassRust
             guard let p = window.tree.rows.first(where: { $0.isPicked })?.path else { return check(false, "no file is open") }
             let now = window.tree.picture
             check(near(tree[p], now[p]), "\(p) was at \(tree[p] ?? -1), it is at \(now[p] ?? -1)")
+        case "talk":
+            let now = window.talk.picture, wanted = words.count > 2 ? [words[2]] : Array(talk.keys)
+            for k in wanted { check(near(talk[k], now[k]), "\(k) was at \(talk[k] ?? -1), it is at \(now[k] ?? -1)") }
         case "line":
             let key = RowKey(kind: .new, line: Int32(words[2]) ?? 0), now = seen
             check(near(code[key], now[key]), "it was at \(code[key] ?? -1), it is at \(now[key] ?? -1)")
@@ -358,7 +387,7 @@ import RavenglassRust
         let begin = quiet
         while CACurrentMediaTime() - begin < 6 {
             try? await Task.sleep(for: .milliseconds(10))
-            if takes != last || window.state?.loading == true || window.code.scroll.isGliding || window.tree.scroll.isGliding { (last, quiet) = (takes, CACurrentMediaTime()) }
+            if takes != last || window.state?.loading == true || window.code.scroll.isGliding || window.talk.scroll.isGliding || window.tree.scroll.isGliding { (last, quiet) = (takes, CACurrentMediaTime()) }
             if CACurrentMediaTime() - quiet > 0.35 { return }
         }
     }
@@ -397,7 +426,7 @@ import RavenglassRust
 
     private static let codes: [String: UInt16] = [
         "space": 49, "return": 36, "esc": 53, "up": 126, "down": 125, "left": 123, "right": 124, "pageup": 116, "pagedown": 121, "home": 115, "end": 119, "delete": 51,
-        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6, "c": 8, "w": 13,
+        "a": 0, "f": 3, "r": 15, "o": 31, "j": 38, "k": 40, "[": 33, "]": 30, "n": 45, "m": 46, "f7": 98, "z": 6, "c": 8, "d": 2, "e": 14, "w": 13,
     ]
 
     private func press(_ name: String) {

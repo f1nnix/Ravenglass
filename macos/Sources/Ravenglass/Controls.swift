@@ -119,6 +119,14 @@ final class IconButton: Pressable {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The system's menu under it, and it stays pressed as long.
+    func open(_ m: NSMenu) {
+        guard !Script.isOn else { return Script.menu = m }
+        isOn = true
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + Island.Window.gap / 2), in: self)
+        isOn = false
+    }
+
     /// Its name, a verb, and the key that does the same.
     func name(_ s: String, _ key: String = "") {
         setAccessibilityLabel(s)

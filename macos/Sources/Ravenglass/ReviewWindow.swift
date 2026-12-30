@@ -32,10 +32,14 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     var code: CodeView { host.code }
     var talk: TalkPage { host.talk }
+    var guidePage: GuidePage { host.guide }
     /// The page of the merge request is on the screen, not a file.
     var isTalking: Bool { state?.stage == .review && state?.talk != nil }
+    /// That of the guide is.
+    var isGuiding: Bool { state?.stage == .review && state?.guiding == true }
+    private var page: ReadPage? { isTalking ? talk : isGuiding ? guidePage : nil }
     /// What the keys are for.
-    private var reader: NSView { isTalking ? talk : code }
+    private var reader: NSView { page ?? code }
     /// The comment that is written, and its box.
     var writing: CommentItem? { state?.open?.comment ?? state?.talk?.comment }
     var box: CommentBox { isTalking ? talk.box : code.box }
@@ -44,6 +48,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     private var doc: Doc?
     /// What is said in place of a text, if it is.
     var note: String { host.note.isHidden ? "" : host.note.text }
+    private(set) var guide = GuideItem(title: "", intro: "", blocks: [], remarks: [])
+    private var guideVersion: UInt64 = 0
     private var revealed: UInt64 = 0
     private var toasted: UInt64 = 0
     private var paletteVersion: (UInt64, PaletteKind, Bool) = (0, .files, false)
@@ -59,10 +65,24 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     var paletteLines: [String] { palette.isHidden ? [] : palette.titles }
     var toastSays: String { toast.said }
     private var pending: Timer?
+    /// Lines are looked for, and it takes longer than nobody would notice.
+    private var seeking: Timer?
+    private var isLate = false
+    private var shownQuery = "", shownScope = false
     private(set) var finding = false
     private var wantsMatch: Int?
 
     var folder: String? { state.map(\.root).flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// For the command.
+    var review: ReviewItem? {
+        guard let folder else { return nil }
+        let lines = page == nil ? code.selectedLines : nil
+        return ReviewItem(core: core, folder: folder, selected: lines.flatMap { l in state?.open.map { $0.path + l } }, typing: isTyping)
+    }
+
+    /// The keys that are pressed here go into some text.
+    var isTyping: Bool { (firstResponder as? NSTextView)?.isEditable == true }
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -118,6 +138,9 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             guard let b = pressed else { break }
             pressed = nil
             return b.mouseUp(with: e)
+        case .otherMouseDown where e.buttonNumber == 3: return goBack(nil)
+        case .otherMouseDown where e.buttonNumber == 4: return goForward(nil)
+        case .flagsChanged where shield.isHidden && page == nil: code.heldKeysChanged()
         default: break
         }
         super.sendEvent(e)
@@ -126,7 +149,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     private func connect() {
         tree.onPick = { [weak self] r in
             guard let self else { return }
-            send(r.isFolder ? .toggleFolder(path: r.path) : .select(path: r.path))
+            send(r.isFolder ? .toggleFolder(path: r.path) : r.block.map { .selectPart(path: r.path, part: UInt32($0)) } ?? .select(path: r.path))
             makeFirstResponder(reader)
         }
         tree.makeMenu = { [weak self] in self?.menu(for: $0) }
@@ -134,10 +157,19 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         sidebar.all.onPress = { [weak self] in self?.toggleAll(nil) }
         sidebar.done.onPress = { [weak self] in self?.toggleDone(nil) }
         sidebar.folders.onPress = { [weak self] in self?.toggleFolders(nil) }
+        sidebar.order.onPress = { [weak self] in self?.toggleOrder(nil) }
+        sidebar.offer.onYes = { AppDelegate.shared.changeSkill(nil) }
+        sidebar.offer.onNo = { [weak self] in
+            Settings.isSkillDeclined = true
+            self?.offerSkill()
+        }
+        guidePage.onKey = { [weak self] in self?.handle($0) ?? false }
+        guidePage.onPlace = { [weak self] in self?.send(.followLink(place: $0)) }
+        guidePage.onBlock = { [weak self] in self?.go(toBlock: $0) }
         sidebar.more.onPress = { [weak self] in self.map { $0.sidebar.more.open($0.moreMenu()) } }
         code.send = { [weak self] in self?.send($0) }
         code.onKey = { [weak self] in self?.handle($0) ?? false }
-        code.makeMenu = { [weak self] in self?.codeMenu($0) }
+        code.makeMenu = { [weak self] in self?.codeMenu($0, $1) }
         code.onComment = { [weak self] in self?.write(at: $0) }
         code.onReply = { [weak self] in self?.send(.reply(thread: $0)) }
         code.onEdit = { [weak self] in self?.send(.edit(thread: $0, note: $1)) }
@@ -156,6 +188,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         host.welcome.onRecent = { AppDelegate.shared.open($0) }
         host.welcome.onRequest = { [weak self] in self?.openRequest(nil) }
         host.panel.onPress = { [weak self] in self?.toggleSidebar(nil) }
+        host.leave.onPress = { [weak self] in self?.goBack(nil) }
         host.back.onPress = { [weak self] in self?.previousChange(nil) }
         host.next.onPress = { [weak self] in self?.nextChange(nil) }
         host.old.onPress = { [weak self] in self?.toggleOld(nil) }
@@ -169,6 +202,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         palette.onQuery = { [weak self] s in self?.steps.map { $0.type(s) } ?? self?.send(.paletteQuery(text: s)) }
         palette.onBack = { [weak self] in self?.steps.map { $0.back() } ?? self?.send(.paletteBack) }
         palette.onClose = { [weak self] in self?.closePalette() }
+        palette.onScope = { [weak self] in self?.send(.paletteScope(changed: $0)) }
         splitter.onMove = { [weak self] x in
             guard let self else { return }
             let most = min(Island.Window.sidebarMax, root.bounds.width - 3 * Island.Window.gap - Island.Window.contentMin)
@@ -183,8 +217,14 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         guard let core else { return }
         let s = core.snapshot(), was = state
         state = s
-        if s.rowsVersion != was?.rowsVersion ?? 0 { tree.show(TreeRow.read(core.rows())) }
+        if s.guideVersion != guideVersion {
+            (guide, guideVersion) = (core.guide(), s.guideVersion)
+            (tree.blocks, code.titles) = (guide.blocks.count, guide.blocks.map(\.title))
+            if !s.guided { guidePage.clear() }
+        }
+        if s.rowsVersion != was?.rowsVersion ?? 0 { tree.show(TreeRow.read(core.rows(), titles: code.titles)) }
         sidebar.show(s)
+        if s.stage != was?.stage || s.changed != was?.changed || s.guided != was?.guided || s.added != was?.added { offerSkill() }
         if s.root != was?.root, !s.root.isEmpty {
             representedURL = nil
             AppDelegate.shared.opened(self, s.root)
@@ -210,6 +250,11 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             case .approved: toast.say(tr("You approved the merge request"))
             case .notApproved: toast.say(tr("Your approval is taken back"))
             case let .notDone(trouble): toast.say(RangeWords.notDone(trouble))
+            case let .notDefined(name): toast.say(tr("“%@” isn’t defined in these files", name))
+            case .guided: toast.say(tr("The guide is a newer one now"))
+            case .guide: toast.say(tr("There is a guide to this change now"))
+            case .unguided: toast.say(tr("The guide is removed"))
+            case let .notUsed(name): toast.say(tr("“%@” isn’t used anywhere else", name))
             }
         }
         if was?.stage != s.stage { arrange() }
@@ -231,21 +276,22 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     private func show(_ s: Snapshot, _ was: Snapshot?) {
         if s.stage == .empty || s.stage == .failed { host.welcome.show(trouble: s.trouble.map { RangeWords.trouble($0, s.path) }) }
         if s.stage == .proposal { host.start.show(s) }
-        host.isEmpty = s.stage == .review && s.open == nil && s.talk == nil && !s.loading && s.changed == 0
-        if s.stage == .review, s.changed == 0 || s.trouble != nil, s.open == nil { host.start.show(s) }
+        host.isEmpty = s.stage == .review && s.open == nil && s.talk == nil && !s.guiding && !s.loading && s.changed == 0
+        if s.stage == .review, s.changed == 0 || s.trouble != nil, s.open == nil, !s.guiding { host.start.show(s) }
         host.set(stage: s.stage)
         pending?.invalidate()
         // The keyboard goes along, unless something floats over them.
-        if (s.talk != nil) != (was?.talk != nil), shield.isHidden {
+        if (s.talk != nil) != (was?.talk != nil) || s.guiding != (was?.guiding ?? false), shield.isHidden {
             if finding { closeFind() }
             makeFirstResponder(reader)
         }
         let project = s.request.flatMap { $0.link.components(separatedBy: "/-/").first }.flatMap(URL.init(string:))
         code.project = project
         if isTalking, let t = s.talk { talk.show(t, project: project) }
-        if isTalking || s.open == nil { Motion.show(talk, isTalking) }
+        if isGuiding { guidePage.show(guide, s.blocks) }
+        if page != nil || s.open == nil { showPage() }
         guard let o = s.open, s.stage == .review else {
-            if s.stage != .review || !s.loading || isTalking { doc = nil; code.show(nil, path: "", state: .init(), reveal: nil) }
+            if s.stage != .review || !s.loading || page != nil { doc = nil; code.show(nil, path: "", state: .init(), reveal: nil) }
             host.show(nil, s)
             return
         }
@@ -257,16 +303,16 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
                     guard let self, let o = self.state?.open, o.document == nil else { return }
                     self.code.show(nil, path: o.path, state: .init(), reveal: nil)
                     self.host.show(nil, s)
-                    Motion.show(self.talk, false)
+                    self.showPage()
                 }
             }
             return
         }
         let isNew = doc?.id != o.documentId
         if isNew { doc = Doc(d, status: o.status) }
-        Motion.show(talk, false)
+        showPage()
         host.show(doc, s)
-        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), wraps: o.wraps, current: o.current.map(Int.init),
+        let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), aside: Dictionary(uniqueKeysWithValues: o.aside.map { (Int($0.change), Int($0.block)) }), wraps: o.wraps, current: o.current.map(Int.init),
                                    takesComments: o.takesComments, drafts: o.drafts, comment: o.comment, threads: o.threads)
         code.show(doc, path: o.path, state: state, reveal: s.revealSerial == revealed ? nil : s.reveal)
         revealed = s.revealSerial
@@ -274,6 +320,25 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             if isNew { search(keep: true) }
             if let m = wantsMatch { wantsMatch = nil; code.show(match: m) }
         }
+    }
+
+    private func showPage() {
+        Motion.show(talk, isTalking)
+        Motion.show(guidePage, isGuiding)
+    }
+
+    /// To what isn't read of it, or to its beginning.
+    private func go(toBlock i: Int) { send(.selectPart(path: TreeRow.guide + String(i), part: UInt32(i))) }
+
+    func say(_ s: String) { toast.say(s) }
+    var isOffering: Bool { sidebar.isOffering }
+
+    /// The skill makes sense when there is much to read, and nobody has
+    /// explained it yet.
+    func offerSkill() {
+        guard let s = state else { return }
+        let isLarge = s.changed >= 15 || s.added + s.removed >= 400, isOpen = s.stage == .review || s.stage == .proposal
+        sidebar.isOffering = isOpen && isLarge && !s.guided && !Settings.isSkillDeclined && AppDelegate.shared.isInPlace && AppDelegate.shared.skill?.state == .missing
     }
 
     // ----- where things stand ------------------------------------------------------------
@@ -351,35 +416,64 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         // The shield tells whether it is wanted: one that fades isn't hidden yet.
         let isNew = shield.isHidden || steps != nil, version = (p.version, p.kind, p.from != nil)
         steps = nil
-        let isSame = version == paletteVersion && p.query == was?.palette?.query && s.asking == was?.asking && s.getting == was?.getting && s.hubTrouble == was?.hubTrouble
+        // It takes a few milliseconds: till then what was there stays, or the
+        // palette would grow and shrink with every letter.
+        seeking?.invalidate()
+        if p.isSeeking, !isNew, version.1 == paletteVersion.1, !isLate {
+            seeking = .scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let s = self.state, s.palette?.isSeeking == true else { return }
+                    self.isLate = true
+                    self.showPalette(s, nil)
+                }
+            }
+            return
+        }
+        isLate = p.isSeeking && isLate
+        let isSame = version == paletteVersion && p.isSeeking == was?.palette?.isSeeking && p.onlyChanged == was?.palette?.onlyChanged && p.more == was?.palette?.more && p.query == was?.palette?.query && s.asking == was?.asking && s.getting == was?.getting && s.hubTrouble == was?.hubTrouble
         guard isNew || !isSame else { return }
         keepKeyboard()
         let another = isNew || version.1 != paletteVersion.1 || version.2 != paletteVersion.2
         paletteVersion = version
         let second = p.from != nil, main = s.main
         var lines = core.paletteRows().enumerated().map { i, item in
-            PaletteView.Line(item.request.map { RangeWords.request($0, why: item.why ?? .here, time: item.time) } ?? RangeWords.row(item, second: second, main: main)) { [weak self] in self?.send(.paletteChoose(row: UInt32(i))) }
+            PaletteView.Line(item.request.map { RangeWords.request($0, why: item.why ?? .here, time: item.time) } ?? RangeWords.row(item, second: second, main: main), hit: item.hit, isQuiet: item.kind == nil && item.request == nil && !item.changed) { [weak self] in self?.send(.paletteChoose(row: UInt32(i))) }
         }
         let requests = lines.count
-        if p.kind == .files { lines += found(p.query) }
+        // Lines come after the commands: no file is called so, and there may
+        // be many of them.
+        if p.kind == .files { lines = lines.first?.hit == nil ? lines + found(p.query) : found(p.query) + lines }
         if p.kind == .requests { lines += remedies(s) }
-        let chosen = p.from.map { tr($0.kind == .before ? "From: %@" : "Since: %@", RangeWords.row($0, second: false, main: s.main).title) }
+        let isPlaces = [.definitions, .uses, .notDefined].contains(p.kind)
+        let chosen = isPlaces ? s.sought : p.from.map { tr($0.kind == .before ? "From: %@" : "Since: %@", RangeWords.row($0, second: false, main: s.main).title) }
         let hint = switch p.kind {
-        case .files: tr("Find a file or a command")
+        case .files: tr("Find a file, a command or a text")
+        case .text: tr("Find a text in the files")
+        case .definitions: tr("Where is it defined?")
+        case .uses, .notDefined: tr("Where is it used?")
         case .points: tr(chosen == nil ? "Show what changed since…" : "…and up to")
         case .requests: tr("Find a merge request, or paste its link")
         }
         var c = PaletteView.Content(hint: hint, chosen: chosen, lines: lines, note: lines.isEmpty ? tr("Nothing found") : "")
+        if p.kind == .files || p.kind == .text {
+            c.onlyChanged = p.onlyChanged
+            if lines.isEmpty { c.note = p.isSeeking ? tr("Searching…") : p.kind == .text && p.query.trimmingCharacters(in: .whitespaces).count < 2 ? "" : tr("Nothing found") }
+        }
+        if p.more, !lines.isEmpty { c.note = tr("There are more. A longer text finds fewer") }
+        if p.kind == .notDefined, !lines.isEmpty { (c.note, c.noteIsFirst) = (tr("It isn’t defined in these files, but it is used here:"), true) }
         if p.kind == .requests {
             c.note = s.getting.map { s.copying ? tr("Fetching %@. The first time this can take a few minutes…", $0.project) : tr("Getting !%lld %@…", Int($0.number), $0.title) } ?? s.hubTrouble.map(RangeWords.trouble)
                 ?? (requests > 0 ? "" : s.asking ? tr("Asking GitLab…") : p.query.isEmpty ? tr("There are no open merge requests for you") : tr("Nothing found"))
             c.noteIsFirst = requests == 0
             if s.asking, requests > 0 { c.aside = tr("Asking GitLab…") }
         }
-        palette.show(c, isNew: another || p.query != was?.palette?.query)
+        palette.show(c, isNew: another || p.query != shownQuery || p.onlyChanged != shownScope)
+        (shownQuery, shownScope) = (p.query, p.onlyChanged)
         if another { palette.field.text.stringValue = p.query }
         if isNew { comePalette() }
         if another { palette.field.focus() }
+        // The words of the last time, or what was selected: to type over.
+        if another, p.kind == .text { palette.field.text.selectText(nil) }
         root.needsLayout = true
     }
 
@@ -472,7 +566,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let c = { [weak self] (title: String, key: String, action: @escaping (ReviewWindow) -> (Any?) -> Void) in Command(title: tr(title), key: key) { if let self { action(self)(nil) } } }
         return [
             c("Choose What to Review…", "⌘R", ReviewWindow.chooseRange), c("Show the Next Change", "J", ReviewWindow.nextChange), c("Show the Previous Change", "K", ReviewWindow.previousChange),
-            c("Show the Next File", "]", ReviewWindow.nextFile), c("Show the Previous File", "[", ReviewWindow.previousFile), c("Go Back", "⌘[", ReviewWindow.goBack),
+            c("Show the Next File", "]", ReviewWindow.nextFile), c("Show the Previous File", "[", ReviewWindow.previousFile), c("Go Back", "⌘[", ReviewWindow.goBack), c("Go Forward", "⌘]", ReviewWindow.goForward),
+            c("Go to a File…", "⌘P", ReviewWindow.goToFile), c("Find in All Files…", "⇧⌘F", ReviewWindow.findText), c("Go to the Definition", "G", ReviewWindow.showDefinition), c("Show Where It Is Used", "⇧G", ReviewWindow.showUses),
             c(state?.open?.read == true ? "Mark as Not Read" : "Mark as Read", "R", ReviewWindow.toggleRead), c("Mark as Read and Go On", "↩", ReviewWindow.readAndNext),
             c(state?.open?.folderRead == true ? "Mark the Folder as Not Read" : "Mark the Folder as Read", "⌥R", ReviewWindow.toggleFolderRead),
             c("Show or Hide the Old Code", "O", ReviewWindow.toggleOld), c("Show or Hide All Old Code", "⇧O", ReviewWindow.toggleOldAll),
@@ -483,7 +578,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             c(Settings.isSidebarHidden ? "Show the List" : "Hide the List", "⌃⌘S", ReviewWindow.toggleSidebar), c("Find in This File…", "⌘F", ReviewWindow.find),
             Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
             c("Open a Merge Request…", "⇧⌘M", ReviewWindow.openRequest), c("GitLab Accounts…", "", ReviewWindow.showAccounts),
-        ] + (state?.request == nil ? [] : [c("Show the Discussion", "D", ReviewWindow.showTalk), c(isTalking ? "Comment on the Merge Request…" : "Comment on the Line…", "C", ReviewWindow.comment)] + (canApprove ? [c(state?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request", "", ReviewWindow.approve)] : []) + [c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
+        ] + (AppDelegate.shared.skillTitle.map { t in [Command(title: t, key: "") { AppDelegate.shared.changeSkill(nil) }] } ?? [])
+            + (state?.guided == true ? [c("Show the Guide", "⇧B", ReviewWindow.showGuide), c(state?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks", "B", ReviewWindow.toggleOrder), c("Remove the Guide", "", ReviewWindow.removeGuide)] : []) + (state?.request == nil ? [] : [c("Show the Discussion", "D", ReviewWindow.showTalk), c(isTalking ? "Comment on the Merge Request…" : "Comment on the Line…", "C", ReviewWindow.comment)] + (canApprove ? [c(state?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request", "", ReviewWindow.approve)] : []) + [c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
     }
 
     // ----- what the user can do -------------------------------------------------------------------
@@ -496,7 +592,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let m = e.modifierFlags.intersection([.command, .option, .control, .shift])
         guard !m.contains(.command) || (123...126).contains(e.keyCode), !m.contains(.control) else { return false }
         let shift = m.contains(.shift), option = m.contains(.option)
-        if isTalking, let done = turn(e.keyCode, m) { return done }
+        if let page, let done = turn(e.keyCode, m, page) { return done }
         switch e.keyCode {
         case 49: readOn(!shift)
         case 38 where !option: nextChange(nil)
@@ -516,7 +612,9 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case 13: toggleWrap(nil)
         case 6: shift ? toggleBlocks(nil) : toggleBlock(nil)
         case 0: toggleAll(nil)
+        case 5: shift ? showUses(nil) : showDefinition(nil)
         case 2: showTalk(nil)
+        case 11 where state?.guided == true: shift ? showGuide(nil) : toggleOrder(nil)
         case 8 where state?.open?.takesComments == true: comment(nil)
         case 121: code.move(pages: 1)
         case 116: code.move(pages: -1)
@@ -528,19 +626,18 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         return true
     }
 
-    /// Keys that mean another thing on the page of the merge request; `nil`:
-    /// the same.
-    private func turn(_ key: UInt16, _ m: NSEvent.ModifierFlags) -> Bool? {
+    /// Keys that mean another thing on a page that is no file; `nil`: the same.
+    private func turn(_ key: UInt16, _ m: NSEvent.ModifierFlags, _ page: ReadPage) -> Bool? {
         switch key {
-        case 125 where !m.contains(.option): m.contains(.command) ? talk.move(toEnd: true) : talk.move(lines: 3)
-        case 126 where !m.contains(.option): m.contains(.command) ? talk.move(toEnd: false) : talk.move(lines: -3)
-        case 121: talk.move(pages: 1)
-        case 116: talk.move(pages: -1)
-        case 119: talk.move(toEnd: true)
-        case 115: talk.move(toEnd: false)
-        case 8: comment(nil)
+        case 125 where !m.contains(.option): m.contains(.command) ? page.move(toEnd: true) : page.move(lines: 3)
+        case 126 where !m.contains(.option): m.contains(.command) ? page.move(toEnd: false) : page.move(lines: -3)
+        case 121: page.move(pages: 1)
+        case 116: page.move(pages: -1)
+        case 119: page.move(toEnd: true)
+        case 115: page.move(toEnd: false)
+        case 8 where isTalking: comment(nil)
         // What is only for a file.
-        case 3, 6, 13, 31, 123, 124: return false
+        case 3, 5, 6, 8, 13, 31, 123, 124: return false
         default: return nil
         }
         return true
@@ -558,7 +655,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     /// One key for the whole review: to the end of a long change, then on.
     private func readOn(_ forward: Bool) {
-        if isTalking ? talk.page(forward: forward) : isReading && code.page(forward: forward) { return }
+        if page.map({ $0.page(forward: forward) }) ?? (isReading && code.page(forward: forward)) { return }
         step(forward)
     }
 
@@ -572,7 +669,11 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     @objc func previousChange(_ s: Any?) { step(false) }
     @objc func nextFile(_ s: Any?) { send(.stepFile(forward: true)) }
     @objc func previousFile(_ s: Any?) { send(.stepFile(forward: false)) }
-    @objc func goBack(_ s: Any?) { send(.back) }
+    @objc func goBack(_ s: Any?) { code.flush(); send(.back) }
+    @objc func goForward(_ s: Any?) { code.flush(); send(.forward) }
+    /// Of the name that is selected.
+    @objc func showDefinition(_ s: Any?) { if isText { code.followName(uses: false) } }
+    @objc func showUses(_ s: Any?) { if isText { code.followName(uses: true) } }
     @objc func toggleOld(_ s: Any?) { code.flush(); send(.toggleOld(change: nil)) }
     @objc func toggleOldAll(_ s: Any?) { send(.toggleOldAll) }
     @objc func toggleBlock(_ s: Any?) { code.flush(); send(.toggleBlock(line: nil, sight: code.sight)) }
@@ -584,12 +685,18 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     }
     @objc func toggleAll(_ s: Any?) { send(.showAll(all: !(state?.all ?? false))) }
     @objc func toggleDone(_ s: Any?) { send(.showRead(read: !(state?.showRead ?? false))) }
-    @objc func toggleRead(_ s: Any?) { if let o = state?.open, o.status != nil { send(.setRead(path: o.path, read: !o.read)) } }
+    @objc func toggleRead(_ s: Any?) { if let o = state?.open, o.status != nil { send(.setRead(path: o.path, part: o.part, read: !o.read)) } }
     /// All that changed in the folder of the open file.
     @objc func toggleFolderRead(_ s: Any?) { if let o = state?.open, let f = o.folder { send(.setFolderRead(path: f, read: !o.folderRead)) } }
     @objc func toggleFolders(_ s: Any?) { send(.toggleFolders) }
     @objc func readAndNext(_ s: Any?) { state?.stage == .proposal ? send(.begin) : send(.readAndNext) }
-    @objc func goToFile(_ s: Any?) { send(.paletteFiles) }
+    @objc func goToFile(_ s: Any?) { code.flush(); send(.paletteFiles) }
+    /// The selected words, or those of the last time.
+    @objc func findText(_ s: Any?) {
+        code.flush()
+        let words = code.selectedText.flatMap { $0.contains("\n") ? nil : $0.trimmingCharacters(in: .whitespaces) }
+        send(.paletteText(text: words?.isEmpty == false ? words : nil))
+    }
     @objc func chooseRange(_ s: Any?) { send(.palettePoints) }
     @objc func openRequest(_ s: Any?) {
         guard !Settings.accounts.isEmpty else { return begin(.address) }
@@ -597,6 +704,10 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     }
     @objc func showAccounts(_ s: Any?) { begin(Settings.accounts.isEmpty ? .address : .all) }
     @objc func getLatest(_ s: Any?) { send(.getLatest) }
+    @objc func showGuide(_ s: Any?) { if state?.guided == true { code.flush(); send(.select(path: TreeRow.guide)) } }
+    /// The list by the guide's blocks, or by files.
+    @objc func toggleOrder(_ s: Any?) { if let s = state, s.guided { send(.byFiles(byFiles: s.byBlocks)) } }
+    @objc func removeGuide(_ s: Any?) { if state?.guided == true { send(.clearGuide) } }
     /// What is written about the merge request itself.
     @objc func showTalk(_ s: Any?) { if state?.request != nil { send(.select(path: "")) } }
     @objc func showRequest(_ s: Any?) { state?.request.flatMap { URL(string: $0.link) }.map { AppDelegate.shared.openLink($0) } }
@@ -646,11 +757,16 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case #selector(toggleFolders): i?.title = tr(sidebar.isFolded ? "Expand All Folders" : "Collapse All Folders"); return has && sidebar.folders.isEnabled
         case #selector(toggleSidebar): i?.title = tr(Settings.isSidebarHidden ? "Show the List" : "Hide the List"); return !isBare
         case #selector(toggleOld), #selector(toggleOldAll), #selector(toggleBlock), #selector(toggleBlocks), #selector(find), #selector(findNext), #selector(findPrevious): return isText
-        case #selector(goBack), #selector(readAndNext): return isReading || isTalking
+        case #selector(goBack): return s?.canGoBack == true
+        case #selector(goForward): return s?.canGoOn == true
+        case #selector(showDefinition), #selector(showUses): return isText && code.hasName
+        case #selector(readAndNext): return isReading || page != nil
+        case #selector(showGuide), #selector(removeGuide): return s?.guided == true
+        case #selector(toggleOrder): i?.title = tr(s?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks"); return s?.guided == true
         case #selector(getLatest), #selector(showRequest), #selector(showTalk): return s?.request != nil
         case #selector(approve): i?.title = tr(s?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request"); return canApprove
         case #selector(comment): i?.title = tr(isTalking ? "Comment on the Merge Request…" : "Comment on the Line…"); return isTalking || isText && s?.open?.takesComments == true
-        case #selector(nextChange), #selector(previousChange), #selector(nextFile), #selector(previousFile), #selector(goToFile), #selector(chooseRange): return has
+        case #selector(nextChange), #selector(previousChange), #selector(nextFile), #selector(previousFile), #selector(goToFile), #selector(findText), #selector(chooseRange): return has
         default: return super.validateUserInterfaceItem(item)
         }
     }
@@ -661,20 +777,38 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             m.add(tr("Open the Merge Request in the Browser")) { [weak self] in self?.showRequest(nil) }
             return m
         }
+        if r.isGuide {
+            addGuide(m)
+            return m
+        }
+        if r.isBlock {
+            m.add(tr(r.isRead ? "Mark the Block as Not Read" : "Mark the Block as Read")) { [weak self] in self?.send(.setFolderRead(path: r.path, read: !r.isRead)) }
+            return m
+        }
         if r.isFolder, r.isChanged {
             m.add(tr(r.isRead ? "Mark the Folder as Not Read" : "Mark the Folder as Read")) { [weak self] in self?.send(.setFolderRead(path: r.path, read: !r.isRead)) }
-        } else if r.isChanged { m.add(tr(r.isRead ? "Mark as Not Read" : "Mark as Read")) { [weak self] in self?.send(.setRead(path: r.path, read: !r.isRead)) } }
+        } else if r.isChanged { m.add(tr(r.isRead ? "Mark as Not Read" : "Mark as Read")) { [weak self] in self?.send(.setRead(path: r.path, part: r.block.map(UInt32.init), read: !r.isRead)) } }
         addPaths(m, r.path)
         return m
+    }
+
+    private func addGuide(_ m: NSMenu) {
+        if !isGuiding { m.add(tr("Show the Guide")) { [weak self] in self?.showGuide(nil) } }
+        m.add(tr(state?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks")) { [weak self] in self?.toggleOrder(nil) }
+        m.add(tr("Remove the Guide")) { [weak self] in self?.removeGuide(nil) }
     }
 
     /// What can be done with all that is reviewed.
     private func moreMenu() -> NSMenu {
         let m = NSMenu()
+        if state?.guided == true {
+            addGuide(m)
+            m.addItem(.separator())
+        }
         if let a = state?.approval {
             if !a.others.isEmpty { m.addItem(NSMenuItem(title: tr("Approved by %@", a.others.joined(separator: ", ")), action: nil, keyEquivalent: "")) }
             if a.isMine || a.canApprove { m.add(tr(a.isMine ? "Take Your Approval Back" : "Approve the Merge Request"), isEnabled: !a.isBusy) { [weak self] in self?.approve(nil) } }
-            if !m.items.isEmpty { m.addItem(.separator()) }
+            if m.items.last.map({ !$0.isSeparatorItem }) ?? false { m.addItem(.separator()) }
         }
         if state?.request != nil {
             m.add(tr("Get the Latest Version of the Merge Request")) { [weak self] in self?.getLatest(nil) }
@@ -690,9 +824,14 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         return m
     }
 
-    private func codeMenu(_ line: LineItem?) -> NSMenu? {
+    private func codeMenu(_ line: LineItem?, _ follow: ((_ uses: Bool) -> Void)?) -> NSMenu? {
         guard isReading, let o = state?.open else { return nil }
         let m = NSMenu()
+        if let follow {
+            m.add(tr("Go to the Definition")) { follow(false) }
+            m.add(tr("Show Where It Is Used")) { follow(true) }
+            m.addItem(.separator())
+        }
         if code.selectedText != nil { m.add(tr("Copy")) { [weak self] in self?.code.copy(nil) } }
         if let line { m.add(tr("Comment on the Line…")) { [weak self] in self?.write(at: line) } }
         if o.current != nil { m.add(tr("Show or Hide the Old Code")) { [weak self] in self?.toggleOld(nil) } }
@@ -731,6 +870,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     private func closeFind() {
         finding = false
+        code.chooseMatch()
         (code.matches, code.match) = ([], nil)
         host.showFind(false)
         makeFirstResponder(reader)
@@ -835,7 +975,10 @@ private final class Shield: NSView {
 private final class Sidebar: DragStrip {
     let head = Head()
     let tree = TreeView()
-    let all = IconButton("list.bullet.indent"), done = IconButton("checkmark.circle"), folders = IconButton("minus.square")
+    let all = IconButton("list.bullet.indent"), done = IconButton("checkmark.circle"), folders = IconButton("minus.square"), order = IconButton("map")
+    /// Under the list, if there is something to say.
+    let offer = Offer()
+    var isOffering = false { didSet { if isOffering != oldValue { offer.isHidden = !isOffering; needsLayout = true } } }
     /// What changes something for others is in its menu, away from what only
     /// changes the list.
     let more = IconButton("ellipsis")
@@ -852,7 +995,8 @@ private final class Sidebar: DragStrip {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        for v in [head, more, tree, all, done, folders, read, nothing] { addSubview(v) }
+        for v in [head, more, tree, all, done, folders, order, read, nothing, offer] as [NSView] { addSubview(v) }
+        (order.isHidden, offer.isHidden) = (true, true)
         nothing.stringValue = tr("Everything is read")
         nothing.isHidden = true
         more.name(tr("Show more actions"))
@@ -866,12 +1010,14 @@ private final class Sidebar: DragStrip {
         all.name(tr(s.all ? "Hide unchanged files" : "Show unchanged files"), "A")
         done.isLit = s.showRead
         done.name(tr(s.showRead ? "Hide read files" : "Show read files"), "⇧R")
-        nothing.isHidden = !(s.changed > 0 && s.read == s.changed && tree.rows.allSatisfy(\.isTalk))
+        nothing.isHidden = !(s.changed > 0 && s.read == s.changed && tree.rows.allSatisfy(\.isPage))
         folders.isEnabled = tree.rows.contains(where: \.isFolder)
         folders.symbol = isFolded && folders.isEnabled ? "plus.square" : "minus.square"
         folders.name(tr(isFolded && folders.isEnabled ? "Expand all folders" : "Collapse all folders"), "E")
+        (order.isHidden, order.isLit) = (!s.guided, s.byBlocks)
+        order.name(tr(s.byBlocks ? "Show the list by files" : "Show the list by blocks"), "B")
         // The number is what matters: in a narrow list it stands alone.
-        said = s.changed > 0 ? [tr("%lld of %lld read", Int(s.read), Int(s.changed)), tr("%lld of %lld", Int(s.read), Int(s.changed))] : [""]
+        said = s.changed > 0 ? [tr("%lld of %lld read", Int(s.read), Int(s.changed)), tr("%lld of %lld", Int(s.read), Int(s.changed)), ""] : [""]
         needsLayout = true
     }
 
@@ -881,13 +1027,16 @@ private final class Sidebar: DragStrip {
         head.frame = NSRect(x: 0, y: room, width: b.width - Island.Button.step, height: Island.Row.tall)
         more.frame.origin = NSPoint(x: b.width - Island.Button.width, y: room + ((Island.Row.tall - Island.Button.height) / 2).rounded())
         let top = room + Island.Row.tall + 6
-        tree.frame = NSRect(x: 0, y: top, width: b.width, height: max(0, end - foot - top))
+        let said = isOffering ? offer.fit(b.width) : 0
+        offer.frame = NSRect(x: 0, y: end - foot - said, width: b.width, height: said)
+        tree.frame = NSRect(x: 0, y: top, width: b.width, height: max(0, end - foot - said - top))
         nothing.frame = NSRect(x: 10, y: top + CGFloat(tree.rows.count) * Island.Row.height + (Island.Row.height - Island.Row.firstHeight) / 2, width: b.width - 20, height: Island.Row.firstHeight)
         all.frame.origin = NSPoint(x: 0, y: end - foot + 6)
         done.frame.origin = NSPoint(x: Island.Button.step, y: end - foot + 6)
         folders.frame.origin = NSPoint(x: 2 * Island.Button.step, y: end - foot + 6)
-        let x = 3 * Island.Button.step + 4
-        for s in said {
+        order.frame.origin = NSPoint(x: 3 * Island.Button.step, y: end - foot + 6)
+        let x = (order.isHidden ? 3 : 4) * Island.Button.step + 4
+        for s in self.said {
             read.stringValue = s
             if read.wide <= b.width - x - Island.Row.count { break }
         }
@@ -925,19 +1074,56 @@ private final class Sidebar: DragStrip {
     }
 }
 
+/// One sentence under the list, and what can be answered to it.
+private final class Offer: NSView {
+    var onYes: () -> Void = {}, onNo: () -> Void = {}
+    private let label = Label(tr("Claude Code can explain large changes"), .small, { $0.dim }, rows: 3)
+    private let yes = WordButton(tr("Install the Skill…"), accent: true), no = WordButton(tr("Not Now"), accent: true)
+    private static let x: CGFloat = 10
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        for v in [label, yes, no] as [NSView] { addSubview(v) }
+        yes.onPress = { [weak self] in self?.onYes() }
+        no.onPress = { [weak self] in self?.onNo() }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The two stand one under the other if the list is too narrow for both.
+    private func isNarrow(_ width: CGFloat) -> Bool { yes.fit.width + no.fit.width > width - 4 }
+
+    func fit(_ width: CGFloat) -> CGFloat { Island.Window.gap + label.high(width - 2 * Self.x) + (isNarrow(width) ? 2 : 1) * Island.Button.height + 2 }
+
+    override func layout() {
+        super.layout()
+        let h = label.high(bounds.width - 2 * Self.x), y = Island.Window.gap + h + 2
+        label.frame = NSRect(x: Self.x, y: Island.Window.gap, width: bounds.width - 2 * Self.x, height: h)
+        // The words of the buttons begin under those of the sentence.
+        yes.frame = NSRect(x: Self.x - Island.Window.gap, y: y, width: yes.fit.width, height: Island.Button.height)
+        no.frame = isNarrow(bounds.width) ? NSRect(x: yes.frame.minX, y: yes.frame.maxY, width: no.fit.width, height: Island.Button.height) : NSRect(x: yes.frame.maxX, y: y, width: no.fit.width, height: Island.Button.height)
+    }
+}
+
 /// The one card. Its bar says which file it is and what can be done with it.
 private final class HostView: NSView, Styled {
     let bar = DragStrip()
+    /// To where the reader was before.
+    let leave = IconButton("chevron.left")
     let panel = IconButton("sidebar.left"), back = IconButton("chevron.up"), next = IconButton("chevron.down")
     let old = IconButton("clock.arrow.circlepath"), fold = IconButton("arrow.up.and.line.horizontal.and.arrow.down"), wrap = IconButton("arrow.left.and.right"), read = IconButton("circle")
     private let name = Label("", .rowStrong), place = Label("", .row, { $0.dim }), size = Label("", .number, { $0.dim }), number = Label("", .number, { $0.dim }, align: .right)
-    let find = FindStrip(), code = CodeView(), talk = TalkPage(), start = StartCard(), welcome = Welcome(), note = FileNote()
+    let find = FindStrip(), code = CodeView(), talk = TalkPage(), guide = GuidePage(), start = StartCard(), welcome = Welcome(), note = FileNote()
     private let edge = CALayer()
 
     /// Where the bar's first button stands.
     var left: CGFloat = Island.Button.edge { didSet { if left != oldValue { needsLayout = true } } }
     var hasPanel = false { didSet { panel.isHidden = !hasPanel } }
     var isEmpty = false
+    /// The file isn't one of those that changed.
+    private var isOther = false { didSet { if isOther != oldValue { name.colour = isOther ? { $0.dim } : { $0.text } } } }
 
     override var isFlipped: Bool { true }
 
@@ -947,17 +1133,19 @@ private final class HostView: NSView, Styled {
         layer?.cornerRadius = Island.Radius.host
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        for v in [code, note, talk, find, start, welcome, bar] as [NSView] { addSubview(v) }
-        for v in [panel, name, place, size, number, back, next, old, fold, wrap, read] as [NSView] { bar.addSubview(v) }
+        for v in [code, note, talk, guide, find, start, welcome, bar] as [NSView] { addSubview(v) }
+        for v in [panel, leave, name, place, size, number, back, next, old, fold, wrap, read] as [NSView] { bar.addSubview(v) }
         place.lineBreakMode = .byTruncatingMiddle
         edge.zPosition = 10
         layer?.addSublayer(edge)
         // With all of a line seen there is nothing to wrap.
         code.onFit = { [weak self] in if let self { wrap.isEnabled = code.hasLongLines } }
         panel.name(tr("Show or hide the list"), "⌃⌘S")
+        leave.name(tr("Go back"), "⌘[")
+        leave.isHidden = true
         back.name(tr("Show the previous change"), "K")
         next.name(tr("Show the next change"), "J")
-        (start.isHidden, note.isHidden, talk.isHidden) = (true, true, true)
+        (start.isHidden, note.isHidden, talk.isHidden, guide.isHidden) = (true, true, true, true)
         restyle()
     }
 
@@ -977,16 +1165,18 @@ private final class HostView: NSView, Styled {
 
     func show(_ d: Doc?, _ s: Snapshot) {
         let o = s.stage == .review ? s.open : nil, isChanged = o?.status != nil
-        let isTalking = s.stage == .review && s.talk != nil
-        for v in [back, next] { v.isHidden = o == nil && !isTalking }
+        let isTalking = s.stage == .review && s.talk != nil, isPage = isTalking || s.stage == .review && s.guiding
+        for v in [back, next] { v.isHidden = o == nil && !isPage }
         for v in [fold, wrap] { v.isHidden = o == nil }
-        // The page is before all changes.
-        back.isEnabled = !isTalking
+        (leave.isHidden, leave.isEnabled) = (o == nil && !isPage, s.canGoBack)
+        // A page is before all changes.
+        back.isEnabled = !isPage
         old.isHidden = o == nil || !isChanged
         read.isHidden = old.isHidden
         guard let o else {
             for l in [name, place, size, number] { l.stringValue = "" }
-            if isTalking { name.stringValue = tr("Discussion") }
+            if isPage { name.stringValue = tr(isTalking ? "Discussion" : "Guide") }
+            isOther = false
             (name.toolTip, place.toolTip) = (nil, nil)
             note.isHidden = true
             needsLayout = true
@@ -999,7 +1189,8 @@ private final class HostView: NSView, Styled {
         place.stringValue = o.oldPath.map { tr("was %@", $0) } ?? folder
         (name.toolTip, place.toolTip) = (o.path, o.path)
         size.stringValue = says(d, o)
-        number.stringValue = o.changes > 0 && isChanged ? tr("%lld of %lld", Int(o.current ?? 0) + 1, Int(o.changes)) : ""
+        isOther = !isChanged
+        number.stringValue = o.changes > 0 && isChanged ? tr("%lld of %lld", max(1, Int(o.nth)), Int(o.changes)) : ""
         let isOpen = o.current.map { o.old.contains($0) } ?? false
         (old.isOn, fold.isOn) = (isOpen && d?.isGone == false, s.fold)
         old.isEnabled = d.map { d in o.current.map { Int($0) < d.changes.count && !d.changes[Int($0)].old.isEmpty && !d.isGone } ?? false } ?? false
@@ -1018,7 +1209,9 @@ private final class HostView: NSView, Styled {
     }
 
     private func says(_ d: Doc?, _ o: OpenItem) -> String {
-        guard o.status != nil, let d else { return "" }
+        // It is here only to be looked at.
+        if o.status == nil { return tr("not changed") }
+        guard let d else { return "" }
         if o.status == .deleted { return tr("deleted") }
         if o.added + o.removed == 0 {
             switch d.note {
@@ -1059,7 +1252,12 @@ private final class HostView: NSView, Styled {
         number.frame = NSRect(x: right - n, y: 11, width: n, height: 16)
         right -= n + 16
         // The name first, then what changed, and the folder if there is room.
-        var x = left + Island.Button.step + 6
+        var x = left + (hasPanel ? Island.Button.step : 0)
+        if !leave.isHidden {
+            leave.frame.origin = NSPoint(x: x, y: y)
+            x += Island.Button.step
+        }
+        x += 6
         let title = min(name.wide, max(0, right - x))
         name.frame = NSRect(x: x, y: 10, width: title, height: 18)
         x += title + 10
@@ -1072,6 +1270,6 @@ private final class HostView: NSView, Styled {
         find.frame = NSRect(x: 0, y: h, width: b.width, height: Island.Find.bar)
         code.frame = NSRect(x: 0, y: h + strip, width: b.width, height: b.height - h - strip)
         note.frame = code.frame
-        for v in [start, welcome, talk] as [NSView] { v.frame = NSRect(x: 0, y: h, width: b.width, height: b.height - h) }
+        for v in [start, welcome, talk, guide] as [NSView] { v.frame = NSRect(x: 0, y: h, width: b.width, height: b.height - h) }
     }
 }

@@ -12,8 +12,9 @@ pub mod doc;
 pub mod highlight;
 mod languages;
 pub mod lines;
+pub mod search;
 
 pub use blocks::Block;
-pub use diff::{GONE, Hunk, map_lines};
-pub use doc::{Doc, Facts, Kind, Note, Side, content_hash};
+pub use diff::{GONE, Hunk, map_lines, map_numbers};
+pub use doc::{Doc, Facts, Kind, MAX_TEXT, Note, Side, content_hash};
 pub use lines::{Line, Span, Spans, Text};

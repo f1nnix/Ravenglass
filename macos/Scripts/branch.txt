@@ -8,12 +8,14 @@ until read 1
 key ] ]
 until path Sources/Billing/Tax.swift
 wait
-run git stash -qu; git switch -q main
+# In one step each way: with a stash there would be a moment without half of
+# the files, and on a busy Mac the program sees it.
+run git add -A; git -c user.name=Ann -c user.email=ann@example.com -c commit.gpgsign=false commit -qm wip; git switch -q main
 until stage proposal
 wait
 print stage changed trouble
 shot on-main
-run git switch -q discounts; git stash pop -q
+run git switch -q discounts
 until stage review
 until changed 5
 wait

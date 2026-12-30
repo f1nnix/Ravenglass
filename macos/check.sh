@@ -27,7 +27,9 @@ for name in "$@"; do
         kill "$server"; exit 1
       fi
     fi
-    sed "s|\$SHOP|$work/$name/shop|; s|\$GITLAB|$(cat "$work/$name/address" 2>/dev/null || true)|; s|\$HOST|$(sed 's,.*//,,' "$work/$name/address" 2>/dev/null || true)|" "Scripts/$name.txt" > "$work/$name/script"
+    sed "s|\$SHOP|$work/$name/shop|; s|\$GITLAB|$(cat "$work/$name/address" 2>/dev/null || true)|; s|\$SCRIPTS|$PWD/Scripts|; s|\$WORK|$work/$name|g; s|\$HOST|$(sed 's,.*//,,' "$work/$name/address" 2>/dev/null || true)|" "Scripts/$name.txt" > "$work/$name/script"
+    # Not the user's own: a script may install the skill.
+    CLAUDE_CONFIG_DIR="$work/$name/claude" RAVENGLASS_COMMANDS="$work/$name/commands" \
     RAVENGLASS_SCRIPT="$work/$name/script" RAVENGLASS_SUPPORT="$work/$name/support" RAVENGLASS_SHOTS="$shots" "$app" ${ARGS:-} > "$work/$name/out" 2>&1 && ok=0 || ok=$?
     [ -z "$server" ] || { kill "$server" 2> /dev/null || true; wait "$server" 2> /dev/null || true; }
     { echo "$name:"; cat "$work/$name/out"; } > "$work/$name.said"

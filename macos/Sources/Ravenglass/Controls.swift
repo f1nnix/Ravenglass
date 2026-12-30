@@ -173,16 +173,19 @@ final class FilledButton: Pressable {
     }
 }
 
-/// Words alone, beside the filled one.
+/// Words alone, beside the filled one; with `accent` in a panel, where there is
+/// none.
 final class WordButton: Pressable {
     private let label: Label
+    private let pad: CGFloat
     var title: String {
         get { label.stringValue }
         set { label.stringValue = newValue; setAccessibilityLabel(newValue) }
     }
 
-    init(_ title: String) {
-        label = Label(title, .row, { $0.dim }, align: .center)
+    init(_ title: String, accent: Bool = false) {
+        label = accent ? Label(title, .small, { $0.accent }, align: .center) : Label(title, .row, { $0.dim }, align: .center)
+        pad = accent ? Island.Window.gap : Island.Button.pad
         super.init()
         addSubview(label)
         setAccessibilityLabel(title)
@@ -190,7 +193,7 @@ final class WordButton: Pressable {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    var fit: NSSize { NSSize(width: label.wide + 2 * Island.Button.pad, height: Island.Button.height) }
+    var fit: NSSize { NSSize(width: label.wide + 2 * pad, height: Island.Button.height) }
 
     override func layout() {
         super.layout()

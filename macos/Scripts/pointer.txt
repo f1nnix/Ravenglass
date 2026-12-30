@@ -1,0 +1,75 @@
+# The guide by the pointer: keys go past what may lie over a button.
+open $SHOP
+key return
+until stage review
+tell guide set $SCRIPTS/guide.md
+expect guided true
+buttons
+# A block is opened by its row, a file in it is gone to.
+click 120 144
+wait
+expect blocks - What a discount is 17, + How an order goes on 9, + Tidying up 59, + Not in the guide 2
+hold
+click 120 172
+wait
+held tree
+expect path Sources/Billing/DiscountRule.swift
+point 700 310
+wait
+buttons
+# The remark is folded and unfolded, and the code above it stays.
+hold
+press Fold the remark
+wait
+held line 5
+shot remark-folded
+click 600 288
+wait
+held line 5
+expect threads 10 problem : A percentage above 100 gives zero, not an error. See [the rule](guide:6).
+press Dismiss
+wait
+expect threads
+held line 5
+# The next file of the block, in its other half of the list.
+click 120 200
+wait
+expect path Sources/Orders/Order.swift
+expect part 0
+# Its row's menu, and that of a block.
+menu 120 144
+expect menu Mark the Block as Read
+pick Mark the Block as Read
+wait
+expect read 1
+expect blocks - What a discount is read, + How an order goes on 9, + Tidying up 59, + Not in the guide 2
+menu 120 116
+expect menu Show the Guide, Show the List by Files, Remove the Guide
+press Show the list by files
+wait
+expect by-blocks false
+press Show the list by blocks
+wait
+expect by-blocks true
+click 120 116
+wait
+expect path
+link the third
+expect path Sources/Orders/Order.swift
+expect part 1
+expect lines-selected :41-42
+# What is folded for the other block opens.
+wheel 700 400 -2000
+wait
+expect folded 2 changed lines in “What a discount is”
+shot pointer-aside
+click 700 186
+wait
+expect folded
+# The palette has it all.
+do goToFile:
+wait
+type the guide
+wait
+expect lines Show the Guide, Remove the Guide
+shot guide-palette

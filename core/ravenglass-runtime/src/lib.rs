@@ -4,13 +4,16 @@
 //! events and answers are applied in one order. Everything that takes time
 //! runs on a few workers, which only send their answers back.
 
+mod ask;
 pub mod blobs;
+mod find;
 pub mod git;
 mod list;
 mod place;
 mod range;
 mod spot;
 mod store;
+mod texts;
 mod watch;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,9 +27,12 @@ use crux_core::{Core, Request};
 use parking_lot::Mutex;
 use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, PlaceError, Points, Ravenglass, SpotError, StoreOp, TimeOp, ViewModel, WatchOp, WebAnswer, WebOp};
 
+use crate::ask::Outside;
 use crate::git::Git;
 use crate::store::Store;
 use crate::watch::Watching;
+
+pub use ask::{VERSION, refusal};
 
 /// The core has something new to draw. Called on the core's thread: hop to
 /// the interface's and return.
@@ -56,6 +62,7 @@ pub struct Runtime {
     core: Arc<Core<Ravenglass>>,
     inbox: Sender<Msg>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    outside: Arc<Outside>,
 }
 
 impl Runtime {
@@ -78,9 +85,10 @@ impl Runtime {
                 }
             });
         }
-        let rt = Rt { core: core.clone(), ui, inbox: inbox.clone(), jobs, store: Store::new(support.clone()), support, git: None, watch: None, sleeping: Vec::new(), render: false };
+        let outside = Arc::new(Outside::default());
+        let rt = Rt { core: core.clone(), outside: outside.clone(), ui, inbox: inbox.clone(), jobs, store: Store::new(support.clone()), support, git: None, watch: None, sleeping: Vec::new(), render: false };
         let thread = spawn("ravenglass-core", libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, move || rt.run(&messages));
-        Runtime { core, inbox, thread: Mutex::new(thread) }
+        Runtime { core, inbox, thread: Mutex::new(thread), outside }
     }
 
     /// Hands an event to the core; returns at once.
@@ -119,6 +127,7 @@ fn spawn(name: &str, class: libc::qos_class_t, body: impl FnOnce() + Send + 'sta
 /// What the core's thread owns.
 pub(crate) struct Rt {
     core: Arc<Core<Ravenglass>>,
+    outside: Arc<Outside>,
     ui: Arc<dyn Ui>,
     inbox: Sender<Msg>,
     jobs: Sender<Job>,
@@ -134,7 +143,12 @@ impl Rt {
     fn run(mut self, messages: &Receiver<Msg>) {
         loop {
             let due = self.sleeping.iter().map(|s| s.0).min();
-            let wait = due.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
+            // Texts nobody asks about any more.
+            let idle = self.git.as_ref().and_then(|g| g.texts.until());
+            if idle.is_some_and(|i| i <= Instant::now()) {
+                self.git.iter().for_each(|g| g.forget());
+            }
+            let wait = due.into_iter().chain(idle).min().map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
             let mut next = match messages.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -219,11 +233,15 @@ impl Rt {
         let inbox = self.inbox.clone();
         let op = request.operation.clone();
         let waits = matches!(op, GitOp::Place { .. } | GitOp::Copy { .. });
+        if let (GitOp::Find { round, .. } | GitOp::Define { round, .. }, Some(git)) = (&op, &git) {
+            git.newer(*round);
+        }
         let job: Job = Box::new(move || {
             let (out, opened) = catch_unwind(AssertUnwindSafe(|| perform(op.clone(), git, &support))).unwrap_or_else(|_| (failed(&op), None));
             let _ = inbox.send(Msg::Task(Box::new(move |rt| {
                 if opened.is_some() {
                     rt.watch = None;
+                    *rt.outside.git.lock() = opened.clone();
                     rt.git = opened;
                 }
                 let effects = rt.core.resolve(&mut request, out).unwrap_or_default();
@@ -270,6 +288,12 @@ fn perform(op: GitOp, git: Option<Arc<Git>>, support: &Path) -> (GitOutput, Opti
         GitOp::Remotes => GitOutput::Remotes(git.remotes()),
         GitOp::Spot { versions, at } => GitOutput::Spot(git.spot(&versions, &at)),
         GitOp::Seats { doc, spots } => GitOutput::Seats(git.seats(&doc, &spots)),
+        GitOp::Warm { files, open } => {
+            git.warm(&files, open.as_ref());
+            GitOutput::Warmed
+        }
+        GitOp::Find { round, files, query, changed } => GitOutput::Found(git.find(round, &files, &query, changed)),
+        GitOp::Define { round, files, at, unit, uses } => GitOutput::Defined(git.define(round, &files, &at, unit, uses)),
     };
     (out, None)
 }
@@ -287,5 +311,8 @@ fn failed(op: &GitOp) -> GitOutput {
         GitOp::Place { .. } | GitOp::Copy { .. } => GitOutput::Placed(Err(PlaceError::Failed(why))),
         GitOp::Spot { .. } => GitOutput::Spot(Err(SpotError::Failed(why))),
         GitOp::Seats { .. } => GitOutput::Seats(Vec::new()),
+        GitOp::Warm { .. } => GitOutput::Warmed,
+        GitOp::Find { .. } => GitOutput::Found(ravenglass_app::Found::default()),
+        GitOp::Define { .. } => GitOutput::Defined(ravenglass_app::Defined::default()),
     }
 }

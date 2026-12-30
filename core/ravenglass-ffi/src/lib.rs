@@ -11,6 +11,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod command;
 pub mod document;
 pub mod input;
 pub mod packed;
@@ -21,12 +22,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
-use ravenglass_app::{PaletteRow, TreeRow, WebAnswer, WebOp};
+use ravenglass_app::{Guided, PaletteRow, TreeRow, WebAnswer, WebOp};
 use ravenglass_runtime::{Runtime, Ui};
 
 use crate::document::Document;
 use crate::input::Input;
-use crate::snapshot::{PaletteItem, Snapshot};
+use crate::snapshot::{GuideItem, PaletteItem, Snapshot};
 
 /// The shell's side.
 #[uniffi::export(with_foreign)]
@@ -83,6 +84,7 @@ struct Held {
     rows: (u64, Arc<Vec<TreeRow>>),
     palette: (u64, Arc<Vec<PaletteRow>>),
     document: Option<Arc<Document>>,
+    guide: (u64, Option<Arc<Guided>>),
 }
 
 #[uniffi::export]
@@ -121,7 +123,15 @@ impl Core {
         if held.document.as_ref().map(|d| d.0.id) != doc.as_ref().map(|d| d.id) {
             held.document = doc.map(|d| Arc::new(Document(d)));
         }
-        Snapshot::new(&view, held.rows.0, held.palette.0, held.document.clone())
+        if held.guide.1.as_ref().map(Arc::as_ptr) != view.guided.as_ref().map(Arc::as_ptr) {
+            held.guide = (held.guide.0 + 1, view.guided.clone());
+        }
+        Snapshot::new(&view, held.rows.0, held.palette.0, held.guide.0, held.document.clone())
+    }
+
+    /// The guide as of the last snapshot.
+    pub fn guide(&self) -> GuideItem {
+        self.held.lock().guide.1.as_deref().map(Into::into).unwrap_or_default()
     }
 
     /// The tree as of the last snapshot ([`packed::rows`]).

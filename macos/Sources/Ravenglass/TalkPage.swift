@@ -6,7 +6,15 @@ import AppKit
 import Islands
 import RavenglassRust
 
-final class TalkPage: NSView, PageEvents, Styled {
+/// What the keys move when no file is on the screen.
+@MainActor protocol ReadPage: NSView {
+    func page(forward: Bool) -> Bool
+    func move(lines: Int)
+    func move(pages: Int)
+    func move(toEnd: Bool)
+}
+
+final class TalkPage: NSView, PageEvents, Styled, ReadPage {
     let scroll = PinnedScroll()
     /// Where a comment is written: under its thread, or at the end.
     let box = CommentBox()

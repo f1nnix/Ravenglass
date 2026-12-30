@@ -10,6 +10,14 @@ import RavenglassRust
     /// where its files are.
     static func make(_ t: ThreadItem, project: URL?) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        if let kind = t.remark, let n = t.notes.first {
+            let head = NSMutableAttributedString(string: kind.name, attributes: [.font: Island.Text.rowStrong.font, .foregroundColor: Look.now.colors.ink(kind.facet).ns, .paragraphStyle: style(after: 2)])
+            let said = [tr("from the guide")] + about(t)
+            head.append(NSAttributedString(string: "  " + said.joined(separator: " · ") + "\n", attributes: [.font: Island.Text.small.font, .foregroundColor: Look.now.dim.ns, .paragraphStyle: style(after: 2)]))
+            out.append(head)
+            out.append(body(n.text, nil, places: true))
+            return out
+        }
         for (i, n) in t.notes.enumerated() {
             if i > 0 { out.append(NSAttributedString(string: "\n")) }
             let said = [Words.ago(n.time)] + (i == 0 ? about(t) : [])
@@ -29,6 +37,12 @@ import RavenglassRust
     /// Where the word by a comment of one's own leads. Nothing that is written
     /// in a comment can: those are addresses of pages.
     static let edit = "edit:"
+    /// A place in the code, in a text of the guide; the number after it is
+    /// the core's.
+    static let place = "guide:"
+
+    /// The link that such a one leads by, if it is one.
+    static func place(_ url: URL?) -> String? { url?.scheme == "guide" ? url?.absoluteString : nil }
 
     /// What has to be known about its place.
     static func about(_ t: ThreadItem) -> [String] {
@@ -36,8 +50,10 @@ import RavenglassRust
     }
 
     /// Its beginning, for a row.
-    static func line(_ n: NoteItem) -> String {
-        let first = n.text.split(whereSeparator: \.isNewline).first { !isFence($0) } ?? ""
+    static func line(_ n: NoteItem) -> String { line(n.text) }
+
+    static func line(_ text: String) -> String {
+        let first = text.split(whereSeparator: \.isNewline).first { !isFence($0) } ?? ""
         return prose(String(first), nil).string.trimmingCharacters(in: .whitespaces)
     }
 
@@ -47,18 +63,37 @@ import RavenglassRust
         return p
     }
 
+    /// Quotes in quotes, a hundred and more in a line: nobody writes that to be
+    /// read, and the system's reader and the page's layout go as deep. Such a
+    /// text is shown as it is.
+    static func isTooDeep(_ text: String) -> Bool {
+        var deep = 0, isBefore = true
+        for b in text.utf8 {
+            switch b {
+            case UInt8(ascii: "\n"), UInt8(ascii: "\r"): (deep, isBefore) = (0, true)
+            case UInt8(ascii: ">") where isBefore:
+                deep += 1
+                if deep > 100 { return true }
+            // Lists may stand between them.
+            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "-"), UInt8(ascii: "*"), UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: ")"), UInt8(ascii: "0")...UInt8(ascii: "9"): break
+            default: isBefore = false
+            }
+        }
+        return false
+    }
+
     private static func isFence(_ line: Substring) -> Bool {
         let l = line.drop { $0 == " " }
         return l.hasPrefix("```") || l.hasPrefix("~~~")
     }
 
-    private static func body(_ text: String, _ project: URL?) -> NSAttributedString {
+    private static func body(_ text: String, _ project: URL?, places: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString(), lines = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
         var part: [Substring] = [], isCode = false
         let end = {
             guard !part.isEmpty else { return }
             if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: plain)) }
-            out.append(isCode ? NSAttributedString(string: part.joined(separator: "\n"), attributes: code) : prose(part.joined(separator: "\n"), project))
+            out.append(isCode ? NSAttributedString(string: part.joined(separator: "\n"), attributes: code) : prose(part.joined(separator: "\n"), project, places: places))
             part = []
         }
         for l in lines {
@@ -78,9 +113,9 @@ import RavenglassRust
     private static var plain: [NSAttributedString.Key: Any] { [.font: Island.Text.row.font, .foregroundColor: Look.now.text.ns, .paragraphStyle: style()] }
     private static var code: [NSAttributedString.Key: Any] { [.font: Island.Text.code.font, .foregroundColor: Look.now.text.ns, .paragraphStyle: style()] }
 
-    private static func prose(_ s: String, _ project: URL?) -> NSAttributedString {
+    private static func prose(_ s: String, _ project: URL?, places: Bool = false) -> NSAttributedString {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-        guard let read = try? AttributedString(markdown: s, options: options) else { return NSAttributedString(string: s, attributes: plain) }
+        guard !isTooDeep(s), let read = try? AttributedString(markdown: s, options: options) else { return NSAttributedString(string: s, attributes: plain) }
         let out = NSMutableAttributedString()
         for r in read.runs {
             var a = plain
@@ -90,6 +125,7 @@ import RavenglassRust
             if intent.contains(.emphasized), let f = a[.font] as? NSFont { a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
             if intent.contains(.strikethrough) { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = (r.link ?? r.imageURL).flatMap({ safe($0, project) }) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
+            if places, let link = place(r.link) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
             let words = String(read[r.range].characters)
             out.append(NSAttributedString(string: words == "\u{FFFC}" ? tr("Picture") : words, attributes: a))
         }
@@ -114,5 +150,24 @@ import RavenglassRust
     static func safe(_ url: URL, _ project: URL? = nil) -> URL? {
         if let project, url.scheme == nil, url.host() == nil, url.path().hasPrefix("/uploads/"), !url.path().contains("..") { return URL(string: project.absoluteString + url.path()) }
         return ["http", "https"].contains(url.scheme?.lowercased()) && url.host() != nil ? url : nil
+    }
+}
+
+extension RemarkKind {
+    var name: String {
+        switch self {
+        case .problem: tr("Problem")
+        case .question: tr("Question")
+        case .note: tr("Note")
+        }
+    }
+
+    /// The colour of a callout of this kind.
+    var facet: Island.Facet {
+        switch self {
+        case .problem: .coral
+        case .question: .violet
+        case .note: .indigo
+        }
     }
 }

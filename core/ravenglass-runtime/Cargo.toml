@@ -8,12 +8,16 @@ publish.workspace = true
 
 [dependencies]
 ravenglass-app.workspace = true
+ravenglass-guide.workspace = true
+ravenglass-names.workspace = true
 ravenglass-text.workspace = true
 crux_core.workspace = true
 libc = "0.2"
 log.workspace = true
+memchr.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

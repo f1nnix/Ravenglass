@@ -1,0 +1,10 @@
+[package]
+name = "ravenglass-guide"
+description = "A change cut into blocks to be read in order: the text of a guide, and what of the change each block has"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ravenglass-text.workspace = true

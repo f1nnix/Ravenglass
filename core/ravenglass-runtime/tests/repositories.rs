@@ -231,7 +231,7 @@ fn a_review_follows_the_agent_and_touches_nothing() {
     app.until("a proposal", |v| v.phase == Phase::Proposal && v.changed == 1 && !v.loading);
     app.runtime.send(Event::Begin);
     app.until("the first file", |v| line(v, 4).as_deref() == Some("five"));
-    app.runtime.send(Event::SetRead { path: "a.rs".into(), read: true });
+    app.runtime.send(Event::SetRead { path: "a.rs".into(), part: None, read: true });
     // The agent writes, and the list and the text follow by themselves.
     r.write("b.rs", "agent\n");
     app.until("another file", |v| v.changed == 2 && v.read == 1);

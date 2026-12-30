@@ -1,0 +1,47 @@
+# The skill for Claude Code: offered once, where there is much to read, and
+# never written before the reader has seen what and where.
+open $SHOP
+key return
+until stage review
+expect offers false
+run mkdir -p "$CLAUDE_CONFIG_DIR" "$RAVENGLASS_COMMANDS"
+front
+wait
+# So few files need no guide.
+expect offers false
+run for i in $(seq 20); do echo "note $i" > docs/note$i.md; done
+until changed 25
+expect offers true
+shot offer
+light dark
+shot offer-dark
+light light
+refuse
+press Install the Skill…
+wait
+expect asked Install the skill for Claude Code?|With it, Claude Code can write a guide to a large change and show it here. This will be written:|$WORK/claude/skills/ravenglass-guide/SKILL.md|$WORK/commands/ravenglass, a link to the command in this app
+expect offers true
+allow
+press Install the Skill…
+wait
+expect toast The skill is installed. Ask Claude Code for a guide
+expect offers false
+run "$RAVENGLASS_COMMANDS/ravenglass" skill status > ../said; echo x > docs/note21.md
+until changed 26
+tell skill status
+expect ended 0
+print said
+# From the menu it is taken away again.
+do changeSkill: Remove the Claude Code Skill…
+wait
+expect toast The skill is removed
+expect offers true
+press Not Now
+wait
+expect offers false
+again
+until stage review
+expect offers false
+do changeSkill: Install the Claude Code Skill…
+wait
+expect toast The skill is installed. Ask Claude Code for a guide

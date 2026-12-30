@@ -9,10 +9,10 @@ use std::sync::Arc;
 use ravenglass_app::{Blob, Change, ListError, Listing, Loaded, Point, Range, Source, Status, Tree, Wanted};
 use ravenglass_text::{Doc, map_lines};
 
-use crate::git::{Answer, Failed, Git};
+use crate::git::{Answer, Elsewhere, Failed, Git};
 
-const LINK: u32 = 0o120000;
-const MODULE: u32 = 0o160000;
+pub(crate) const LINK: u32 = 0o120000;
+pub(crate) const MODULE: u32 = 0o160000;
 
 impl From<Failed> for ListError {
     fn from(f: Failed) -> ListError {
@@ -51,6 +51,14 @@ impl Git {
                     *self.ignored.write() = names(&found).map(|n| self.root.join(n.trim_end_matches('/'))).collect();
                 }
             });
+            let differ = s.spawn(|| {
+                // By the commit itself: a branch may be another one tomorrow,
+                // and what was read by its name is kept.
+                let at = target.map(|t| self.ask(&["rev-parse", "--verify", "-q", &format!("{t}^{{commit}}")]).unwrap_or_else(|_| t.to_string()));
+                let names = at.as_ref().map(|t| self.bytes_without_writing(&["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", "--ignore-submodules=all", t, "--"]));
+                let files = names.and_then(Result::ok).map(|n| self::names(&n).collect()).unwrap_or_default();
+                *self.elsewhere.write() = Elsewhere { at, files: Arc::new(files) };
+            });
             let commits = s.spawn(|| {
                 let mut args = vec!["rev-list".to_string(), "--count".into(), "--first-parent".into(), "--no-merges".into(), target.unwrap_or("HEAD").into()];
                 args.extend(base.without.iter().map(|w| format!("^{w}")));
@@ -58,7 +66,7 @@ impl Git {
             });
             let about = s.spawn(|| self.commit(base.commit.as_deref()?));
             let repo = self.repo();
-            let _ = ignored.join();
+            let _ = (ignored.join(), differ.join());
             let lost = || Err(Failed("a thread was lost".into()));
             (raw.join().unwrap_or_else(|_| lost()), others.join().unwrap_or_else(|_| lost()), all.join().unwrap_or_else(|_| lost()), gone.join().unwrap_or_else(|_| lost()), repo, commits.join().unwrap_or(0), about.join().ok().flatten())
         });
@@ -193,7 +201,16 @@ impl Git {
 
     // ----- one file ------------------------------------------------------------
 
-    fn read(&self, blob: &Blob, path: &str) -> Answer<Vec<u8>> {
+    /// A file that didn't change, as it is at the second point.
+    pub(crate) fn read_as_it_is(&self, path: &str) -> Answer<Vec<u8>> {
+        let id = self.elsewhere.read().id(path);
+        match id {
+            Some(id) => self.blobs.read(self, &id),
+            None => self.read_disk(path),
+        }
+    }
+
+    pub(crate) fn read(&self, blob: &Blob, path: &str) -> Answer<Vec<u8>> {
         match &blob.source {
             Source::Object(id) => self.blobs.read(self, id),
             Source::File { .. } => self.read_disk(path),
@@ -218,12 +235,21 @@ impl Git {
             if self.root.join(&*file.path).is_dir() {
                 return Ok(Doc::submodule(None, None));
             }
-            return self.read_disk(&file.path).map(|b| Doc::plain(&file.path, &b));
+            return self.read_as_it_is(&file.path).map(|b| Doc::plain(&file.path, &b));
         };
+        self.compared(change, |old_path, old, new| Doc::changed(&change.path, old_path, old, new))
+    }
+
+    /// Only the two texts and what differs, for those who don't look at them.
+    pub(crate) fn bare(&self, change: &Change) -> Doc {
+        self.compared(change, |_, old, new| Doc::bare(old, new)).unwrap_or_else(|f| Doc::missing(f.0))
+    }
+
+    fn compared(&self, change: &Change, make: impl Fn(&str, Option<&[u8]>, Option<&[u8]>) -> Doc) -> Answer<Doc> {
         let is_module = |b: &Option<Blob>| b.as_ref().is_some_and(|b| b.mode == MODULE);
         if is_module(&change.old) || is_module(&change.new) {
             let at = |b: &Option<Blob>| match b.as_ref().map(|b| &b.source) {
-                Some(Source::Object(id)) if id.bytes().all(|b| b == b'0') => self.ask(&["-C", &file.path, "rev-parse", "HEAD"]).ok(),
+                Some(Source::Object(id)) if id.bytes().all(|b| b == b'0') => self.ask(&["-C", &change.path, "rev-parse", "HEAD"]).ok(),
                 Some(Source::Object(id)) => Some(id.clone()),
                 _ => None,
             };
@@ -232,7 +258,7 @@ impl Git {
         let old_path = change.old_path.as_deref().unwrap_or(&change.path);
         let old = change.old.as_ref().map(|b| self.read(b, old_path)).transpose()?;
         let new = change.new.as_ref().map(|b| self.read(b, &change.path)).transpose()?;
-        Ok(Doc::changed(&change.path, old_path, old.as_deref(), new.as_deref()))
+        Ok(make(old_path, old.as_deref(), new.as_deref()))
     }
 }
 

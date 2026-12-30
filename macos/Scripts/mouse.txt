@@ -89,6 +89,30 @@ press Wrap long lines
 expect wraps true
 size 1180 780
 wait
+# A name leads to where it is defined, and the arrow over the code back.
+click 140 284
+wait
+follow 520 196
+expect path Sources/Billing/Discount.swift
+buttons
+press Go back
+wait
+expect path Sources/Orders/Order.swift
+do findText:
+wait
+type total
+wait
+press Changed files
+wait
+expect scope changed
+press All files
+wait
+expect scope all
+# The second line that was found.
+click 500 230
+wait
+expect palette
+expect selected total
 # From what to what, by the words over the list, in two steps.
 click 60 70
 wait

@@ -228,7 +228,7 @@ fn half_read(w: &World, there: &App) {
     w.say("projects/shop%2Fweb/merge_requests/1/discussions", 200, "[]");
     there.until("the review", |v| v.phase == Phase::Review && v.open.is_some() && v.changed == 3 && !v.loading);
     for path in ["a.rs", "c.rs"] {
-        there.runtime.send(Event::SetRead { path: path.into(), read: true });
+        there.runtime.send(Event::SetRead { path: path.into(), part: None, read: true });
     }
     there.until("two are read", |v| v.read == 2);
     w.push("more", "a.rs", "1\ntwo\nthree\n");

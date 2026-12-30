@@ -10,6 +10,8 @@ use ravenglass_text::{Doc, map_lines};
 use crate::view::TreeRow;
 use crate::*;
 
+mod guided;
+
 type Files = BTreeMap<&'static str, String>;
 
 struct Shell {
@@ -37,6 +39,8 @@ struct Shell {
     approvals: Vec<Request<WebOp>>,
     /// And about the request itself.
     abouts: Vec<Request<WebOp>>,
+    /// Words and names that are looked for in the files.
+    seeking: Vec<Request<GitOp>>,
 }
 
 fn files(list: &[(&'static str, &str)]) -> Files {
@@ -49,7 +53,7 @@ fn id(text: &str) -> String {
 
 impl Shell {
     fn new(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
-        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![], approvals: vec![], abouts: vec![] }
+        Shell { core: Core::new(), branch: Some("fix"), has_main: true, main: files(main), head: files(main), disk: files(disk), kept: BTreeMap::new(), watch: None, sleeping: vec![], hold: false, held: vec![], listed: vec![], asked: vec![], placing: vec![], spotting: vec![], pages: vec![], approvals: vec![], abouts: vec![], seeking: vec![] }
     }
 
     fn opened(main: &[(&'static str, &str)], disk: &[(&'static str, &str)]) -> Shell {
@@ -76,6 +80,7 @@ impl Shell {
                 Effect::Git(r) if self.hold && matches!(r.operation, GitOp::Load { .. }) => self.held.push(r),
                 Effect::Git(r) if matches!(r.operation, GitOp::Place { .. } | GitOp::Copy { .. }) => self.placing.push(r),
                 Effect::Git(r) if matches!(r.operation, GitOp::Spot { .. }) => self.spotting.push(r),
+                Effect::Git(r) if matches!(r.operation, GitOp::Find { .. } | GitOp::Define { .. }) => self.seeking.push(r),
                 Effect::Git(r) => self.git(r),
                 Effect::Web(r) if r.operation.path.contains("discussions?") => self.pages.push(r),
                 Effect::Web(r) if r.operation.path.ends_with("approvals") => self.approvals.push(r),
@@ -124,11 +129,12 @@ impl Shell {
                 GitOutput::Loaded(Box::new(Loaded { doc, map }))
             }
             GitOp::Points => GitOutput::Points(Points { main: Some("main".into()), commits: vec![Commit { id: "h1".into(), subject: "one".into(), ..Commit::default() }], own: 1, ..Points::default() }),
+            GitOp::Warm { .. } => GitOutput::Warmed,
             GitOp::Resolve { .. } => GitOutput::Resolved(None),
             GitOp::Remotes => GitOutput::Remotes(vec![Remote { name: "origin".into(), url: "git@g.test:shop/web.git".into() }]),
             // Here a line has the same number in every version.
             GitOp::Seats { spots, .. } => GitOutput::Seats(spots.iter().map(|s| Seat { old: s.new_line.is_none() && s.old_line.is_some(), line: s.new_line.or(s.old_line).map_or(0, |l| l - 1), moved: false }).collect()),
-            GitOp::Place { .. } | GitOp::Copy { .. } | GitOp::Spot { .. } => unreachable!(),
+            GitOp::Place { .. } | GitOp::Copy { .. } | GitOp::Spot { .. } | GitOp::Find { .. } | GitOp::Define { .. } => unreachable!(),
         };
         let more = self.core.resolve(&mut r, out).unwrap();
         self.run(more);
@@ -324,9 +330,9 @@ fn what_was_read_leaves_the_list() {
     let mut s = Shell::reading(&main, &disk);
     assert_eq!((s.rows(), s.at().0), (vec!["a".to_string(), "a/x.rs".into(), "b.rs".into(), "c.rs".into()], "a/x.rs".into()));
     // At once, with its folder, though it is still open; and back.
-    s.send(Event::SetRead { path: "a/x.rs".into(), read: true });
+    s.send(Event::SetRead { path: "a/x.rs".into(), part: None, read: true });
     assert_eq!((s.rows(), s.at().0, s.view().read, s.view().changed), (vec!["b.rs".to_string(), "c.rs".into()], "a/x.rs".into(), 1, 3));
-    s.send(Event::SetRead { path: "a/x.rs".into(), read: false });
+    s.send(Event::SetRead { path: "a/x.rs".into(), part: None, read: false });
     assert_eq!(s.rows(), ["a", "a/x.rs", "b.rs", "c.rs"]);
     s.send(Event::ReadAndNext);
     assert_eq!((s.rows(), s.at().0), (vec!["b.rs".to_string(), "c.rs".into()], "b.rs".into()));
@@ -365,7 +371,7 @@ fn a_folder_is_read_at_once() {
     let mut s = Shell::reading(&main, &disk);
     let toast = |s: &Shell| s.view().toast.map(|t| t.1);
     assert_eq!(s.rows(), ["t", "t/u", "t/u/two.rs", "t/one.rs", "a.rs", "tt.rs"]);
-    s.send(Event::SetRead { path: "t/one.rs".into(), read: true });
+    s.send(Event::SetRead { path: "t/one.rs".into(), part: None, read: true });
     // All below it, and only that; what was read already isn't counted.
     s.send(Event::SetFolderRead { path: "t".into(), read: true });
     assert_eq!((s.rows(), s.view().read, toast(&s)), (vec!["a.rs".to_string(), "tt.rs".into()], 3 - 1, Some(Toast::Read { files: 1 })));
@@ -558,6 +564,14 @@ fn a_late_answer_does_not_replace_a_newer_one() {
         s.git(r);
     }
     assert_eq!(s.view().open.unwrap().doc.unwrap().new.text.line(0), "4");
+}
+
+#[test]
+fn to_read_ahead_changes_nothing() {
+    let mut s = Shell::reading(&[("a.rs", "1\n")], &[("a.rs", "2\n")]);
+    let (lists, before) = (s.listed.len(), format!("{:?}", s.view()));
+    s.send(Event::Warm);
+    assert_eq!((s.listed.len(), format!("{:?}", s.view())), (lists, before));
 }
 
 #[test]
@@ -1179,7 +1193,7 @@ fn an_answer_brings_a_read_file_back() {
     let one = |notes: &[(u64, &str, &str)]| thread("t1", "a.rs", (None, Some(1)), false, notes);
     let mut s = in_request(&[("a.rs", "1\n"), ("b.rs", "1\n")], &[("a.rs", "2\n"), ("b.rs", "2\n")]);
     // It was read before anybody knew what is said there: that isn't news.
-    s.send(Event::SetRead { path: "a.rs".into(), read: true });
+    s.send(Event::SetRead { path: "a.rs".into(), part: None, read: true });
     s.send(Event::ShowRead(true));
     s.threads(200, &[one(&[(5, "ann", "Why?")])]);
     assert_eq!(s.rows(), ["a.rs +", "b.rs"]);
@@ -1191,7 +1205,7 @@ fn an_answer_brings_a_read_file_back() {
     s.threads(200, &[one(&[(5, "ann", "Why?"), (6, "ann", "I mean it"), (7, "bea", "Because")])]);
     assert_eq!(s.rows(), ["a.rs ?", "b.rs"]);
     // Read, and answered while the program was closed.
-    s.send(Event::SetRead { path: "a.rs".into(), read: true });
+    s.send(Event::SetRead { path: "a.rs".into(), part: None, read: true });
     s.send(Event::Quitting);
     s.pages.clear();
     s.send(Event::Open { path: "/r".into(), range: None });
@@ -1600,4 +1614,213 @@ fn what_was_read_of_a_request_is_put_together() {
     assert_eq!(put(own(), last(), true), (all(1), vec!["d".to_string()]));
     assert_eq!(put(own(), None, false).0.len(), 2);
     assert_eq!(put(None, None, false), (vec![], vec![]));
+}
+
+// ----- going to places ------------------------------------------------------------
+
+impl Shell {
+    /// Answers the oldest search: `path:line` from 1, `-` for old text, and
+    /// what stands there. It says what was asked for.
+    fn found(&mut self, places: &[&str]) -> String {
+        let mut r = self.seeking.remove(0);
+        let (asked, out) = match &r.operation {
+            GitOp::Find { query, changed, .. } => (format!("{query}{}", if *changed { " in what changed" } else { "" }), GitOutput::Found(Found { hits: hits(places), more: false })),
+            GitOp::Define { at, unit, uses, .. } => {
+                let sought = if *uses { Sought::Uses } else { Sought::Definitions };
+                (format!("{}:{}:{unit}", at.path, at.line + 1), GitOutput::Defined(Defined { name: "pay".into(), sought, found: Found { hits: hits(places), more: false }, sure: places.len() as u32 }))
+            }
+            _ => unreachable!(),
+        };
+        let more = self.core.resolve(&mut r, out).unwrap();
+        self.run(more);
+        asked
+    }
+
+    fn define(&mut self, line: u32) {
+        self.send(Event::Define { old: false, line, unit: 1, uses: false });
+    }
+
+    fn scroll(&mut self, top: u32) {
+        let doc = self.view().open.unwrap().doc.unwrap().id;
+        self.send(Event::Scrolled { doc, seen: Seen { top, bottom: top + 20, shift: 0.0 } });
+    }
+
+    /// What the palette has: files, and lines as `path:line`.
+    fn choices(&self) -> Vec<String> {
+        let rows = self.view().palette.expect("a palette").rows;
+        rows.iter().map(|r| match r { PaletteRow::File { path, .. } => path.to_string(), PaletteRow::Line { hit, .. } => format!("{}:{}", hit.path, hit.line + 1), _ => "?".into() }).collect()
+    }
+}
+
+fn hits(places: &[&str]) -> Vec<Hit> {
+    places.iter().map(|p| {
+        let (place, text) = p.split_once(' ').unwrap_or((p, ""));
+        let (path, line) = place.trim_start_matches('-').split_once(':').unwrap();
+        Hit { path: path.into(), old: place.starts_with('-'), line: line.parse::<u32>().unwrap() - 1, start: 0, len: text.len() as u32, text: text.into(), marks: vec![] }
+    }).collect()
+}
+
+fn line(old: bool, line: u32, len: u32) -> Target {
+    Target::Line { old, line, start: 0, len, to: line }
+}
+
+#[test]
+fn a_name_leads_to_an_unchanged_file_and_back_to_the_same_place() {
+    let mut s = Shell::reading(&[("a.rs", &lines(0..100)), ("lib/b.rs", &lines(0..50))], &[("a.rs", &edited(&[10, 50])), ("lib/b.rs", &lines(0..50))]);
+    s.scroll(42);
+    s.define(50);
+    assert_eq!(s.found(&["lib/b.rs:31 line 30"]), "a.rs:51:1");
+    assert_eq!(s.at(), ("lib/b.rs".into(), None, line(false, 30, 7)));
+    // It isn't a changed file, but it can be seen where it is.
+    assert_eq!((s.rows(), s.view().open.unwrap().status), (vec!["~lib".to_string(), "~lib/b.rs".into(), "a.rs".into()], None));
+    s.scroll(20);
+    // On from there, in the same file.
+    s.define(31);
+    s.found(&["lib/b.rs:3 line 2"]);
+    assert_eq!(s.at().2, line(false, 2, 6));
+    s.scroll(0);
+    let place = |line| Target::Place { line, shift: 0.0 };
+    s.send(Event::Back);
+    assert_eq!((s.at().0, s.at().2), ("lib/b.rs".into(), place(20)));
+    s.scroll(20);
+    s.send(Event::Back);
+    assert_eq!(s.at(), ("a.rs".into(), Some(1), place(42)));
+    s.scroll(42);
+    assert!(!s.view().can_go_back && s.view().can_go_on);
+    // And on again; a new way ends that.
+    s.send(Event::Forward);
+    assert_eq!((s.at().0, s.at().2), ("lib/b.rs".into(), place(20)));
+    s.send(Event::Forward);
+    assert_eq!(s.at().2, place(0));
+    s.scroll(0);
+    s.send(Event::Back);
+    s.send(Event::Select("a.rs".into()));
+    assert!(!s.view().can_go_on);
+}
+
+#[test]
+fn several_definitions_are_to_choose_from() {
+    let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "pay\n"), ("c.rs", "pay\n")], &[("a.rs", "2\n"), ("b.rs", "pay\n"), ("c.rs", "pay\n")]);
+    s.define(0);
+    s.found(&["b.rs:1 pay", "c.rs:1 pay"]);
+    let p = s.view().palette.unwrap();
+    assert_eq!((p.kind, p.sought, s.view().sought), (PaletteKind::Places, Sought::Definitions, "pay".into()));
+    assert_eq!((s.choices(), s.at().0), (vec!["b.rs:1".to_string(), "c.rs:1".into()], "a.rs".into()));
+    s.send(Event::Palette(PaletteInput::Query("C.r".into())));
+    assert_eq!(s.choices(), ["c.rs:1"]);
+    s.send(Event::Palette(PaletteInput::Choose(0)));
+    assert_eq!((s.at().0, s.view().palette.is_none()), ("c.rs".into(), true));
+    // Nothing but the place it was asked from.
+    s.send(Event::Define { old: false, line: 0, unit: 0, uses: true });
+    s.found(&["c.rs:1 pay"]);
+    assert_eq!((s.view().toast.map(|t| t.1), s.at().0), (Some(Toast::NotUsed), "c.rs".into()));
+}
+
+#[test]
+fn nobody_is_taken_away_by_an_answer_that_is_late() {
+    let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\n"), ("c.rs", "pay\n")], &[("a.rs", "2\n"), ("b.rs", "2\n"), ("c.rs", "pay\n")]);
+    s.define(0);
+    s.send(Event::StepFile { forward: true });
+    s.found(&["c.rs:1 pay"]);
+    assert_eq!(s.at().0, "b.rs");
+    // Of two questions the last one counts.
+    s.define(0);
+    s.define(0);
+    s.found(&["c.rs:1 pay"]);
+    assert_eq!(s.at().0, "b.rs");
+    s.found(&["c.rs:1 pay"]);
+    assert_eq!(s.at().0, "c.rs");
+}
+
+#[test]
+fn what_hides_the_place_is_unfolded() {
+    let code = |n: u32| format!("fn a() {{\n{}}}\n{}", (0..60).map(|i| format!("    step({i});\n")).collect::<String>(), if n == 0 { "end\n" } else { "other\n" });
+    let mut s = Shell::reading(&[("a.rs", &code(0)), ("b.rs", "x\nold\nz\n")], &[("a.rs", &code(1)), ("b.rs", "x\nnew\nz\n")]);
+    s.send(Event::SetFold(true));
+    s.define(62);
+    s.found(&["a.rs:21     step(19);"]);
+    assert_eq!((s.at().2, s.view().open.unwrap().gaps), (line(false, 20, 13), [0].into()));
+    // A line near a change is seen already.
+    s.send(Event::SetFold(true));
+    s.define(0);
+    s.found(&["a.rs:61     step(59);"]);
+    assert_eq!((s.at().2, s.view().open.unwrap().gaps), (line(false, 60, 13), [].into()));
+    s.send(Event::SetFold(false));
+    s.send(Event::ToggleBlock { line: Some(0), seen: Seen::default() });
+    assert_eq!(s.view().open.unwrap().closed.len(), 1);
+    s.define(0);
+    s.found(&["a.rs:21     step(19);"]);
+    assert_eq!(s.view().open.unwrap().closed.len(), 0);
+    // An old line is shown with its change; one that is still there is itself.
+    s.define(0);
+    s.found(&["-b.rs:2 old"]);
+    assert_eq!((s.at().2, s.view().open.unwrap().old), (line(true, 1, 3), [0].into()));
+    s.define(0);
+    s.found(&["-b.rs:3 z"]);
+    assert_eq!(s.at().2, line(false, 2, 1));
+}
+
+#[test]
+fn a_line_is_found_again_after_the_agent_wrote_over_it() {
+    let mut s = Shell::reading(&[("a.rs", "1\n"), ("b.rs", "1\npay\n")], &[("a.rs", "2\n"), ("b.rs", "1\npay\n")]);
+    s.define(0);
+    s.write("b.rs", Some("1\n2\n3\n4\npay\n"));
+    s.define(0);
+    s.seeking.remove(0);
+    s.found(&["b.rs:2 pay"]);
+    assert_eq!(s.at().2, line(false, 4, 3));
+}
+
+#[test]
+fn words_are_looked_for_if_no_file_is_called_so() {
+    let mut s = Shell::reading(&[("till.rs", "1\n"), ("docs/bank.md", "1\n")], &[("till.rs", "2\n"), ("docs/bank.md", "1\n")]);
+    s.send(Event::Palette(PaletteInput::Files));
+    s.send(Event::Palette(PaletteInput::Query("till".into())));
+    assert_eq!((s.choices(), s.seeking.len()), (vec!["till.rs".to_string()], 0));
+    s.send(Event::Palette(PaletteInput::Query("till x".into())));
+    assert!(s.choices().is_empty() && s.view().palette.unwrap().is_seeking);
+    s.send(Event::Palette(PaletteInput::Query("till xy".into())));
+    // The answer to what was typed before is no answer.
+    s.found(&["till.rs:1 2"]);
+    assert!(s.choices().is_empty());
+    assert_eq!(s.found(&["docs/bank.md:1 1"]), "till xy");
+    assert_eq!((s.choices(), s.view().palette.unwrap().is_seeking), (vec!["docs/bank.md:1".to_string()], false));
+    // The same words, but only in what changed.
+    s.send(Event::Palette(PaletteInput::Scope { changed: true }));
+    assert_eq!(s.found(&["till.rs:1 2"]), "till xy in what changed");
+    assert_eq!(s.choices(), ["till.rs:1"]);
+    s.send(Event::Palette(PaletteInput::Scope { changed: false }));
+    s.found(&["docs/bank.md:1 1"]);
+    s.send(Event::Palette(PaletteInput::Choose(0)));
+    assert_eq!(s.at(), ("docs/bank.md".into(), None, line(false, 0, 1)));
+}
+
+#[test]
+fn only_what_changed_is_looked_through_if_the_reader_says_so_and_that_is_kept() {
+    let (main, disk) = ([("till.rs", "1\n"), ("tail.rs", "1\n")], [("till.rs", "2\n"), ("tail.rs", "1\n")]);
+    let mut s = Shell::reading(&main, &disk);
+    s.send(Event::Palette(PaletteInput::Files));
+    s.send(Event::Palette(PaletteInput::Query("t.rs".into())));
+    assert_eq!(s.choices().len(), 2);
+    s.send(Event::Palette(PaletteInput::Scope { changed: true }));
+    assert_eq!((s.choices(), s.view().palette.unwrap().only_changed), (vec!["till.rs".to_string()], true));
+    s.send(Event::Palette(PaletteInput::Text(Some("pay".into()))));
+    assert_eq!(s.found(&["till.rs:1 2"]), "pay in what changed");
+    s.send(Event::Palette(PaletteInput::Scope { changed: false }));
+    // What is there stays till the answer comes.
+    assert_eq!(s.choices(), ["till.rs:1"]);
+    assert_eq!(s.found(&[]), "pay");
+    s.send(Event::Palette(PaletteInput::Scope { changed: true }));
+    s.seeking.clear();
+    s.send(Event::Palette(PaletteInput::Close));
+    // The same words the next time.
+    s.send(Event::Palette(PaletteInput::Text(None)));
+    assert_eq!((s.found(&[]), s.view().palette.unwrap().query), ("pay in what changed".into(), "pay".into()));
+    s.wake();
+    let kept = std::mem::take(&mut s.kept);
+    let mut s = Shell::new(&main, &disk);
+    s.kept = kept;
+    s.send(Event::Open { path: "/r".into(), range: None });
+    s.send(Event::Palette(PaletteInput::Text(Some("pay".into()))));
+    assert_eq!(s.found(&[]), "pay in what changed");
 }

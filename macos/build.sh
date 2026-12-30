@@ -31,14 +31,18 @@ bin=$(swift build -c $config $arch --show-bin-path)
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' ../core/Cargo.toml)
 app=build/Ravenglass.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
+# Not beside the program: on most disks both have the same name.
+cp "../core/target/apple/$config/ravenglass" "$app/Contents/Helpers/ravenglass"
 cp "$bin/Ravenglass" "$app/Contents/MacOS/Ravenglass"
 sed "s/@VERSION@/$version/; s/@BUILD@/${BUILD_NUMBER:-1}/" Resources/Info.plist > "$app/Contents/Info.plist"
 [ ! -f Resources/Ravenglass.icns ] || cp Resources/Ravenglass.icns "$app/Contents/Resources/"
 xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$app/Contents/Resources"
 if [ -n "${MACOS_IDENTITY:-}" ]; then
+  codesign --force --timestamp --options runtime --identifier com.ravenglass.command --sign "$MACOS_IDENTITY" "$app/Contents/Helpers/ravenglass"
   codesign --force --timestamp --options runtime --sign "$MACOS_IDENTITY" "$app"
 else
+  codesign --force --sign - "$app/Contents/Helpers/ravenglass"
   codesign --force --sign - "$app"
 fi
 echo "macos/$app"

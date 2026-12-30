@@ -61,6 +61,16 @@
         }
       }
     },
+    "%@, a link to the command in this app": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — ссылка на команду в этой программе"
+          }
+        }
+      }
+    },
     "%lld approvals": {
       "localizations": {
         "en": {
@@ -106,6 +116,266 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld одобрения"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld changed lines": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed line"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed lines"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённые строки"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённых строк"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённая строка"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённые строки"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld changed lines in other blocks": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed line in other blocks"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed lines in other blocks"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённые строки в других блоках"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённых строк в других блоках"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённая строка в других блоках"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённые строки в других блоках"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld changed lines in “%@”": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld changed line in “%2$@”"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld changed lines in “%2$@”"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld изменённые строки в «%2$@»"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld изменённых строк в «%2$@»"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld изменённая строка в «%2$@»"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld изменённые строки в «%2$@»"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld changed lines left": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed line left"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed lines left"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "осталось %lld изменённые строки"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "осталось %lld изменённых строк"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "осталась %lld изменённая строка"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "осталось %lld изменённые строки"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld changed lines that aren’t in the guide": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed line that isn’t in the guide"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld changed lines that aren’t in the guide"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённые строки не из путеводителя"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённых строк не из путеводителя"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённая строка не из путеводителя"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld изменённые строки не из путеводителя"
                 }
               }
             }
@@ -262,6 +532,58 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "С тех пор %lld коммита"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld files": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld file"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld files"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файла"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файлов"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файл"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файла"
                 }
               }
             }
@@ -497,6 +819,58 @@
         }
       }
     },
+    "%lld remarks": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld remark"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld remarks"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld замечания"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld замечаний"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld замечание"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld замечания"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld threads": {
       "localizations": {
         "en": {
@@ -542,6 +916,58 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld ветки"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld threads and remarks": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld thread or remark"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld threads and remarks"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ветки и замечания"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld веток и замечаний"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ветка или замечание"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ветки и замечания"
                 }
               }
             }
@@ -611,6 +1037,16 @@
         }
       }
     },
+    "A glance is enough, the agent thinks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Агент считает, что достаточно просмотреть"
+          }
+        }
+      }
+    },
     "About Ravenglass": {
       "localizations": {
         "ru": {
@@ -647,6 +1083,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Адрес GitLab"
+          }
+        }
+      }
+    },
+    "All files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Все файлы"
+          }
+        }
+      }
+    },
+    "An agent wrote this. No change is left out of it": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это написал агент. Ни одно изменение не пропущено"
+          }
+        }
+      }
+    },
+    "An agent wrote this. What it left out is in the last block": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это написал агент. Что он пропустил, собрано в последнем блоке"
           }
         }
       }
@@ -721,6 +1187,26 @@
         }
       }
     },
+    "Block": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Блок"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отменить"
+          }
+        }
+      }
+    },
     "Change": {
       "localizations": {
         "ru": {
@@ -747,6 +1233,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Изменён"
+          }
+        }
+      }
+    },
+    "Changed files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменённые"
+          }
+        }
+      }
+    },
+    "Changed since the guide was written": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменилось с тех пор, как написан путеводитель"
           }
         }
       }
@@ -787,6 +1293,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Выберите папку с репозиторием Git"
+          }
+        }
+      }
+    },
+    "Claude Code can explain large changes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Code может объяснять большие изменения"
           }
         }
       }
@@ -901,6 +1417,16 @@
         }
       }
     },
+    "Comment…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Комментировать…"
+          }
+        }
+      }
+    },
     "Contrast": {
       "localizations": {
         "ru": {
@@ -997,6 +1523,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Обсуждение"
+          }
+        }
+      }
+    },
+    "Dismiss": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть"
           }
         }
       }
@@ -1161,12 +1697,12 @@
         }
       }
     },
-    "Find a file or a command": {
+    "Find a file, a command or a text": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Найти файл или команду"
+            "value": "Найти файл, команду или текст"
           }
         }
       }
@@ -1177,6 +1713,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Найти запрос на слияние или вставить ссылку"
+          }
+        }
+      }
+    },
+    "Find a text in the files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найти текст в файлах"
+          }
+        }
+      }
+    },
+    "Find in All Files…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найти во всех файлах…"
           }
         }
       }
@@ -1247,6 +1803,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Свернуть блок"
+          }
+        }
+      }
+    },
+    "Fold the remark": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свернуть замечание"
           }
         }
       }
@@ -1401,12 +1967,32 @@
         }
       }
     },
+    "Go Forward": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вперёд"
+          }
+        }
+      }
+    },
     "Go On with %@": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Продолжить с %@"
+          }
+        }
+      }
+    },
+    "Go back": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назад"
           }
         }
       }
@@ -1421,12 +2007,42 @@
         }
       }
     },
+    "Go to the Code": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "К коду"
+          }
+        }
+      }
+    },
+    "Go to the Definition": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перейти к определению"
+          }
+        }
+      }
+    },
     "Graphite": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Графит"
+          }
+        }
+      }
+    },
+    "Guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Путеводитель"
           }
         }
       }
@@ -1517,6 +2133,76 @@
           "stringUnit": {
             "state": "translated",
             "value": "Лёд"
+          }
+        }
+      }
+    },
+    "Install": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить"
+          }
+        }
+      }
+    },
+    "Install the Claude Code Skill…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить скилл для Claude Code…"
+          }
+        }
+      }
+    },
+    "Install the Skill…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить скилл…"
+          }
+        }
+      }
+    },
+    "Install the skill for Claude Code?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить скилл для Claude Code?"
+          }
+        }
+      }
+    },
+    "It is of another version. This will be written:": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Он от другой версии. Будет записано:"
+          }
+        }
+      }
+    },
+    "It isn’t Ravenglass’s, or was changed since, so it stays as it is:": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Он не от Ravenglass или с тех пор изменён, поэтому остаётся как есть:"
+          }
+        }
+      }
+    },
+    "It isn’t defined in these files, but it is used here:": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этих файлах нет определения, но имя встречается здесь:"
           }
         }
       }
@@ -1653,6 +2339,26 @@
         }
       }
     },
+    "Mark the Block as Not Read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отметить блок непрочитанным"
+          }
+        }
+      }
+    },
+    "Mark the Block as Read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отметить блок прочитанным"
+          }
+        }
+      }
+    },
     "Mark the Folder as Not Read": {
       "localizations": {
         "ru": {
@@ -1693,6 +2399,16 @@
         }
       }
     },
+    "Move Ravenglass to Applications first": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сначала переместите Ravenglass в «Программы»"
+          }
+        }
+      }
+    },
     "New since you read it": {
       "localizations": {
         "ru": {
@@ -1709,6 +2425,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ночь"
+          }
+        }
+      }
+    },
+    "Not Now": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не сейчас"
           }
         }
       }
@@ -1743,6 +2469,26 @@
         }
       }
     },
+    "Not in the guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет в путеводителе"
+          }
+        }
+      }
+    },
+    "Note": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Замечание"
+          }
+        }
+      }
+    },
     "Nothing changed": {
       "localizations": {
         "ru": {
@@ -1759,6 +2505,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ничего не найдено"
+          }
+        }
+      }
+    },
+    "Nothing of it is changed any more": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Здесь больше нет изменений"
           }
         }
       }
@@ -1893,12 +2649,32 @@
         }
       }
     },
+    "Problem": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ошибка"
+          }
+        }
+      }
+    },
     "Proposed instead:": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Предлагается вместо этого:"
+          }
+        }
+      }
+    },
+    "Question": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вопрос"
           }
         }
       }
@@ -1939,6 +2715,76 @@
           "stringUnit": {
             "state": "translated",
             "value": "Повторить"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить"
+          }
+        }
+      }
+    },
+    "Remove the Claude Code Skill…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить скилл для Claude Code…"
+          }
+        }
+      }
+    },
+    "Remove the Guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать путеводитель"
+          }
+        }
+      }
+    },
+    "Remove the skill for Claude Code?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить скилл для Claude Code?"
+          }
+        }
+      }
+    },
+    "Renew": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновить"
+          }
+        }
+      }
+    },
+    "Renew the Claude Code Skill…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновить скилл для Claude Code…"
+          }
+        }
+      }
+    },
+    "Renew the skill for Claude Code?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновить скилл для Claude Code?"
           }
         }
       }
@@ -1999,6 +2845,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сохранить"
+          }
+        }
+      }
+    },
+    "Searching…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Идёт поиск…"
           }
         }
       }
@@ -2103,6 +2959,16 @@
         }
       }
     },
+    "Show Where It Is Used": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать, где используется"
+          }
+        }
+      }
+    },
     "Show Whole Files": {
       "localizations": {
         "ru": {
@@ -2193,12 +3059,42 @@
         }
       }
     },
+    "Show the Guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать путеводитель"
+          }
+        }
+      }
+    },
     "Show the List": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Показать список"
+          }
+        }
+      }
+    },
+    "Show the List by Blocks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать список по блокам"
+          }
+        }
+      }
+    },
+    "Show the List by Files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать список по файлам"
           }
         }
       }
@@ -2239,6 +3135,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Предыдущий файл"
+          }
+        }
+      }
+    },
+    "Show the list by blocks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать список по блокам"
+          }
+        }
+      }
+    },
+    "Show the list by files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать список по файлам"
           }
         }
       }
@@ -2505,6 +3421,26 @@
         }
       }
     },
+    "The guide is a newer one now": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Путеводитель обновлён"
+          }
+        }
+      }
+    },
+    "The guide is removed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Путеводитель убран"
+          }
+        }
+      }
+    },
     "The last %lld commits": {
       "localizations": {
         "en": {
@@ -2587,6 +3523,36 @@
         }
       }
     },
+    "The skill is installed. Ask Claude Code for a guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скилл установлен. Попросите у Claude Code путеводитель"
+          }
+        }
+      }
+    },
+    "The skill is removed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скилл удалён"
+          }
+        }
+      }
+    },
+    "The skill needs a command that is in this app, and the app was opened from a place that goes away.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скиллу нужна команда из этой программы, а программа открыта из места, которого потом не будет."
+          }
+        }
+      }
+    },
     "The token needs the scope api; read_api is enough to read without commenting. It is kept in the Keychain of this Mac and sent only to %@.": {
       "localizations": {
         "ru": {
@@ -2627,6 +3593,16 @@
         }
       }
     },
+    "There are more. A longer text finds fewer": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это не всё. Чем длиннее текст, тем меньше найдётся"
+          }
+        }
+      }
+    },
     "There are no open merge requests for you": {
       "localizations": {
         "ru": {
@@ -2643,6 +3619,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Есть версия новее, но в этой папке свои изменения"
+          }
+        }
+      }
+    },
+    "There is a guide to this change now": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "К этому изменению теперь есть путеводитель"
+          }
+        }
+      }
+    },
+    "There is another skill of this name": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть другой скилл с таким именем"
           }
         }
       }
@@ -2777,6 +3773,16 @@
         }
       }
     },
+    "This will be deleted:": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Будет удалено:"
+          }
+        }
+      }
+    },
     "Thread": {
       "localizations": {
         "ru": {
@@ -2823,6 +3829,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Развернуть блок"
+          }
+        }
+      }
+    },
+    "Unfold the remark": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Развернуть замечание"
           }
         }
       }
@@ -2877,12 +3893,42 @@
         }
       }
     },
+    "Where is it defined?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Где определено?"
+          }
+        }
+      }
+    },
+    "Where is it used?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Где используется?"
+          }
+        }
+      }
+    },
     "Window": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Окно"
+          }
+        }
+      }
+    },
+    "With it, Claude Code can write a guide to a large change and show it here. This will be written:": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С ним Claude Code может написать путеводитель по большому изменению и показать его здесь. Будет записано:"
           }
         }
       }
@@ -2967,6 +4013,16 @@
         }
       }
     },
+    "a glance is enough": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "достаточно просмотреть"
+          }
+        }
+      }
+    },
     "about %@": {
       "localizations": {
         "ru": {
@@ -3027,6 +4083,16 @@
         }
       }
     },
+    "changed since this was written": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "изменилось с тех пор, как это написано"
+          }
+        }
+      }
+    },
     "committed": {
       "localizations": {
         "ru": {
@@ -3053,6 +4119,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "черновик"
+          }
+        }
+      }
+    },
+    "from the guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "из путеводителя"
           }
         }
       }
@@ -3107,6 +4183,26 @@
         }
       }
     },
+    "not changed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не изменён"
+          }
+        }
+      }
+    },
+    "old code": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "старый код"
+          }
+        }
+      }
+    },
     "only the line breaks changed": {
       "localizations": {
         "ru": {
@@ -3133,6 +4229,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "изменились только права"
+          }
+        }
+      }
+    },
+    "read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "прочитано"
           }
         }
       }
@@ -3347,6 +4453,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "ждёт вас"
+          }
+        }
+      }
+    },
+    "“%@” isn’t defined in these files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» не определено в этих файлах"
+          }
+        }
+      }
+    },
+    "“%@” isn’t used anywhere else": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» больше нигде не используется"
           }
         }
       }

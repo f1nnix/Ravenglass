@@ -1,5 +1,6 @@
 //! A file as it is read: both its texts, what changed, the colours.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::blocks::{Block, blocks};
@@ -58,8 +59,9 @@ pub struct Doc {
     pub id: u64,
     pub kind: Kind,
     pub note: Note,
-    pub old: Side,
-    pub new: Side,
+    /// Shared with the same document cut otherwise.
+    pub old: Arc<Side>,
+    pub new: Arc<Side>,
     pub hunks: Vec<Hunk>,
     pub facts: Facts,
 }
@@ -92,7 +94,7 @@ pub fn content_hash(bytes: Option<&[u8]>) -> u64 {
 impl Doc {
     fn empty(kind: Kind) -> Doc {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Doc { id: NEXT.fetch_add(1, Ordering::Relaxed), kind, note: Note::None, old: Side::default(), new: Side::default(), hunks: Vec::new(), facts: Facts::default() }
+        Doc { id: NEXT.fetch_add(1, Ordering::Relaxed), kind, note: Note::None, old: Arc::default(), new: Arc::default(), hunks: Vec::new(), facts: Facts::default() }
     }
 
     pub fn submodule(old: Option<String>, new: Option<String>) -> Doc {
@@ -112,11 +114,39 @@ impl Doc {
             return Doc { facts, ..Doc::empty(Kind::Large { size: bytes.len() as u64 }) };
         }
         let Some(text) = decode(bytes) else { return Doc { facts, ..Doc::empty(Kind::Binary { old: size, new: size }) } };
-        Doc { new: side(path, Text::new(text)), facts, ..Doc::empty(Kind::Text) }
+        Doc { new: Arc::new(side(path, Text::new(text))), facts, ..Doc::empty(Kind::Text) }
+    }
+
+    /// The same with its changes cut otherwise.
+    pub fn cut(&self, hunks: Vec<Hunk>) -> Doc {
+        Doc { id: Doc::empty(Kind::Text).id, hunks, ..self.clone() }
+    }
+
+    /// The changes as they were before they were cut: two that weren't have
+    /// a line between them.
+    pub fn whole_hunks(&self) -> Vec<Hunk> {
+        let mut out: Vec<Hunk> = Vec::with_capacity(self.hunks.len());
+        for h in &self.hunks {
+            match out.last_mut() {
+                Some(l) if l.new.end == h.new.start && l.old.end == h.old.start => (l.new.end, l.old.end) = (h.new.end, h.old.end),
+                _ => out.push(h.clone()),
+            }
+        }
+        out
+    }
+
+    /// Only the texts of a file that changed, and what differs: nothing that
+    /// is there to be looked at. It is made in a fraction of the time.
+    pub fn bare(old: Option<&[u8]>, new: Option<&[u8]>) -> Doc {
+        Doc::made(old, new, |_, text| Side { text, ..Side::default() }, |_, _, _| Default::default())
     }
 
     /// A file that changed. `None`: there was none, there is none any more.
     pub fn changed(path: &str, old_path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> Doc {
+        Doc::made(old, new, |is_old, text| side(if is_old { old_path } else { path }, text), diff::words)
+    }
+
+    fn made(old: Option<&[u8]>, new: Option<&[u8]>, side: impl Fn(bool, Text) -> Side, words: impl Fn(&Text, &Text, &[Hunk]) -> (Spans, Spans)) -> Doc {
         let hash = content_hash(new);
         let size = |b: Option<&[u8]>| b.map(|b| b.len() as u64);
         let facts = Facts { hash, ..Facts::default() };
@@ -129,7 +159,7 @@ impl Doc {
         };
         let (a, b) = (Text::new(a), Text::new(b));
         let hunks = diff::hunks(&a, &b);
-        let (before, after) = diff::words(&a, &b, &hunks);
+        let (before, after) = words(&a, &b, &hunks);
         let count = |f: fn(&Hunk) -> usize| hunks.iter().map(f).sum::<usize>() as u32;
         let facts = Facts { hash, added: count(|h| h.new.len()), removed: count(|h| h.old.len()) };
         let note = match hunks.is_empty() {
@@ -137,8 +167,8 @@ impl Doc {
             _ => Note::None,
         };
         // The old text is shown only where it changed.
-        let old = if facts.removed == 0 { Side { text: a, ..Side::default() } } else { Side { words: before, ..side(old_path, a) } };
-        Doc { note, old, new: Side { words: after, ..side(path, b) }, hunks, facts, ..Doc::empty(Kind::Text) }
+        let old = if facts.removed == 0 { Side { text: a, ..Side::default() } } else { Side { words: before, ..side(true, a) } };
+        Doc { note, old: Arc::new(old), new: Arc::new(Side { words: after, ..side(false, b) }), hunks, facts, ..Doc::empty(Kind::Text) }
     }
 
     /// Roughly how much memory it takes.
@@ -212,6 +242,17 @@ mod tests {
         assert_eq!((d.hunks.len(), d.facts.added, d.facts.removed), (1, 2, 1));
         assert_eq!(d.new.colours.of(2)[0].kind, TokenKind::Comment as u8);
         assert_ne!(d.id, Doc::plain("a", b"").id);
+    }
+
+    #[test]
+    fn changes_are_cut_and_put_together_again() {
+        let d = Doc::changed("a.rs", "a.rs", Some(b"1\n2\n3\n"), Some(b"1\nb\nc\n3\nd\n"));
+        let cut = d.cut(vec![Hunk { old: 1..2, new: 1..2 }, Hunk { old: 2..2, new: 2..3 }, Hunk { old: 3..3, new: 4..5 }]);
+        assert_ne!(cut.id, d.id);
+        assert!(Arc::ptr_eq(&cut.new, &d.new));
+        assert_eq!(cut.whole_hunks(), d.hunks);
+        let bare = Doc::bare(Some(b"1\n2\n3\n"), Some(b"1\nb\nc\n3\nd\n"));
+        assert_eq!((&bare.hunks, bare.facts, &bare.new.text), (&d.hunks, d.facts, &d.new.text));
     }
 
     #[test]

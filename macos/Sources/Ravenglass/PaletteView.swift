@@ -17,9 +17,15 @@ final class PaletteView: Floating {
         typealias Words = (symbol: String, title: String, detail: String, right: String)
         private let make: () -> Words
         private(set) lazy var words = make()
+        /// A line of a file, under its name.
+        let hit: HitItem?
+        /// A file that didn't change: there, but not in the way.
+        let isQuiet: Bool
         let pick: () -> Void
 
-        init(_ make: @escaping @autoclosure () -> Words, pick: @escaping () -> Void) { (self.make, self.pick) = (make, pick) }
+        init(_ make: @escaping @autoclosure () -> Words, hit: HitItem? = nil, isQuiet: Bool = false, pick: @escaping () -> Void) { (self.make, self.hit, self.isQuiet, self.pick) = (make, hit, isQuiet, pick) }
+
+        var height: CGFloat { hit == nil ? Island.Palette.row : Island.Palette.rowTall }
     }
 
     struct Content {
@@ -35,6 +41,8 @@ final class PaletteView: Floating {
         var aside = ""
         var isSecret = false
         var symbol = "magnifyingglass"
+        /// Which files are looked at; `nil`: that isn't asked here.
+        var onlyChanged: Bool?
     }
 
     let field = Field(.field, shade: false), secret = Field(.field, shade: false, isSecret: true)
@@ -43,6 +51,8 @@ final class PaletteView: Floating {
     var onQuery: (String) -> Void = { _ in }
     var onBack: () -> Void = {}
     var onClose: () -> Void = {}
+    /// Only the files that changed, or all of them.
+    var onScope: (Bool) -> Void = { _ in }
 
     private let glass = NSImageView()
     private let chip = Pressable(radius: Island.Radius.item)
@@ -50,6 +60,8 @@ final class PaletteView: Floating {
     private let list = PaletteList()
     private let rule = CALayer()
     private let note = Label("", .row, { $0.dim }, rows: 4), aside = Label("", .small, { $0.dim }, align: .right)
+    private let changed = WordButton(tr("Changed files")), every = WordButton(tr("All files"))
+    private var onlyChanged: Bool?
     private var noteIsFirst = false
     private var symbol = "magnifyingglass"
 
@@ -59,7 +71,10 @@ final class PaletteView: Floating {
         glass.imageScaling = .scaleNone
         layer?.addSublayer(rule)
         secret.isHidden = true
-        for v in [glass, field, secret, chip, list, note, aside] { addSubview(v) }
+        for v in [glass, field, secret, chip, list, note, aside, changed, every] { addSubview(v) }
+        changed.onPress = { [weak self] in self?.onScope(true) }
+        every.onPress = { [weak self] in self?.onScope(false) }
+        for b in [changed, every] { b.toolTip = "⇥" }
         chip.addSubview(chipLabel)
         chip.onPress = { [weak self] in self?.onBack() }
         chip.isOn = true
@@ -80,6 +95,7 @@ final class PaletteView: Floating {
         case #selector(scrollPageDown(_:)), #selector(pageDown(_:)): list.move(8)
         case #selector(insertNewline(_:)): list.choose()
         case #selector(cancelOperation(_:)): onClose()
+        case #selector(insertTab(_:)), #selector(insertBacktab(_:)): if let onlyChanged { onScope(!onlyChanged) }
         case #selector(deleteBackward(_:)) where active.text.stringValue.isEmpty && !chip.isHidden: onBack()
         default: return false
         }
@@ -103,6 +119,10 @@ final class PaletteView: Floating {
         chip.isHidden = c.chosen == nil
         chipLabel.stringValue = c.chosen ?? ""
         chip.setAccessibilityLabel(c.chosen)
+        onlyChanged = c.onlyChanged
+        (changed.isHidden, every.isHidden) = (c.onlyChanged == nil, c.onlyChanged == nil)
+        (changed.isOn, every.isOn) = (c.onlyChanged == true, c.onlyChanged == false)
+        for b in [changed, every] { b.setAccessibilityValue(b.isOn) }
         list.show(c.lines, reset: isNew)
         (note.stringValue, aside.stringValue, noteIsFirst) = (c.note, c.aside, c.noteIsFirst || c.lines.isEmpty)
         superview?.needsLayout = true
@@ -132,7 +152,17 @@ final class PaletteView: Floating {
         }
         let a = aside.wide
         aside.frame = NSRect(x: w - a - 16, y: (head - 16) / 2, width: a, height: 16)
-        for f in [field, secret] { f.frame = NSRect(x: x, y: 0, width: w - x - 16 - (a > 0 ? a + 10 : 0), height: head) }
+        var right = w - 16 - (a > 0 ? a + 10 : 0)
+        if onlyChanged != nil {
+            right = w - (head - Island.Button.height) / 2
+            for b in [every, changed] {
+                right -= b.fit.width
+                b.frame = NSRect(x: right, y: (head - b.fit.height) / 2, width: b.fit.width, height: b.fit.height)
+                right -= 2
+            }
+            right -= 8
+        }
+        for f in [field, secret] { f.frame = NSRect(x: x, y: 0, width: right - x, height: head) }
         Motion.still { rule.frame = CGRect(x: 0, y: head, width: w, height: Island.Stroke.hairline) }
         let words = noteHeight(w), top = head + 1 + (noteIsFirst ? words : 0)
         list.frame = NSRect(x: Island.Palette.inset, y: top + Island.Palette.inset, width: w - 2 * Island.Palette.inset, height: max(0, bounds.height - head - 1 - words - 2 * Island.Palette.inset))
@@ -157,8 +187,10 @@ final class PaletteList: NSView {
     private var offset: CGFloat = 0
     private var pointer: NSPoint?
     private let row = Island.Palette.row
+    /// Where each row begins, and where the last one ends.
+    private var tops: [CGFloat] = [0]
 
-    var full: CGFloat { CGFloat(lines.count) * row }
+    var full: CGFloat { tops[lines.count] }
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -176,6 +208,7 @@ final class PaletteList: NSView {
 
     func show(_ next: [PaletteView.Line], reset: Bool) {
         lines = next
+        tops = next.reduce(into: [0]) { $0.append($0.last! + $1.height) }
         if reset { (picked, offset) = (0, 0) }
         picked = min(picked, max(0, lines.count - 1))
         needsDisplay = true
@@ -186,8 +219,7 @@ final class PaletteList: NSView {
         guard !lines.isEmpty else { return }
         // One step goes round; a page stops at the end.
         picked = abs(n) == 1 ? (picked + n + lines.count) % lines.count : min(max(picked + n, 0), lines.count - 1)
-        let y = CGFloat(picked) * row
-        offset = min(max(offset, y + row - bounds.height), y)
+        offset = min(max(offset, tops[picked + 1] - bounds.height), tops[picked])
         needsDisplay = true
         say()
     }
@@ -196,7 +228,7 @@ final class PaletteList: NSView {
 
     private func say() {
         guard lines.indices.contains(picked) else { return }
-        setAccessibilityLabel("\(lines[picked].words.title), \(lines[picked].words.detail)")
+        setAccessibilityLabel([lines[picked].words.title, lines[picked].words.detail, lines[picked].hit?.text ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
     }
 
@@ -209,22 +241,62 @@ final class PaletteList: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let look = Look.now, w = bounds.width
-        for i in max(0, Int(offset / row))..<max(0, min(lines.count, Int((offset + bounds.height) / row) + 1)) {
-            let l = lines[i].words, text = Island.Palette.text - Island.Palette.inset
+        guard !lines.isEmpty else { return }
+        for i in (index(at: offset) ?? 0)...(index(at: offset + bounds.height) ?? lines.count - 1) {
+            let l = lines[i].words, text = Island.Palette.text - Island.Palette.inset, full = lines[i].height
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: CGFloat(i) * row - offset)
+            ctx.translateBy(x: 0, y: tops[i] - offset)
             if i == picked {
                 ctx.setFillColor(look.picked)
-                ctx.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: row), cornerWidth: Island.Radius.item, cornerHeight: Island.Radius.item, transform: nil))
+                ctx.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: full), cornerWidth: Island.Radius.item, cornerHeight: Island.Radius.item, transform: nil))
                 ctx.fillPath()
             }
+            // The two lines of a tall row are nearer to each other.
+            let row = lines[i].hit == nil ? row : full / 2 + 4
+            if lines[i].hit != nil { ctx.translateBy(x: 0, y: 1) }
             Symbols.draw(ctx, l.symbol, size: Island.Icon.row, colour: look.dim, middle: CGPoint(x: text / 2 + 1, y: row / 2))
             var right = w - 10
             if !l.right.isEmpty { right -= CodePainter.words(ctx, l.right, font: Island.Text.small.font, colour: look.dim, x: right, height: row, right: true) + 12 }
-            let used = CodePainter.words(ctx, l.title, font: Island.Text.row.font, colour: look.text, x: text, height: row, room: l.detail.isEmpty ? right - text : (right - text) * 0.66)
+            let used = CodePainter.words(ctx, l.title, font: Island.Text.row.font, colour: lines[i].isQuiet ? look.dim : look.text, x: text, height: row, room: l.detail.isEmpty ? right - text : (right - text) * 0.66)
             CodePainter.words(ctx, l.detail, font: Island.Text.small.font, colour: look.dim, x: text + used + 10, height: row, room: right - text - used - 10, middle: true)
+            if let hit = lines[i].hit {
+                ctx.translateBy(x: 0, y: row - 6)
+                paint(hit, ctx, x: text, height: full - row + 2, room: w - 10 - text, look)
+            }
             ctx.restoreGState()
         }
+    }
+
+    /// The line, and what was found in it. It begins a little before that if
+    /// it is far to the right.
+    private func paint(_ hit: HitItem, _ ctx: CGContext, x: CGFloat, height: CGFloat, room: CGFloat, _ look: Look) {
+        let font = NSFont.monospacedSystemFont(ofSize: Island.Text.small.size, weight: .regular), cell = CodePainter.width("0", font: font, exact: true)
+        var units = Array(hit.text.utf16), marks = hit.marks.map { (Int($0.start), Int($0.length)) }
+        if let first = marks.map(\.0).min(), let end = marks.filter({ $0.0 == first }).map({ $0.0 + $0.1 }).first, CGFloat(end) * cell > room * 0.9 {
+            let cut = max(0, min(first, end - 1) - 24)
+            units = [0x2026] + units[cut...]
+            marks = marks.map { ($0.0 - cut + 1, $0.1) }
+        }
+        for (start, length) in marks where start >= 0 && start < units.count {
+            // Not every letter is one cell wide.
+            let from = CodePainter.width(String(decoding: units[..<start], as: UTF16.self), font: font, exact: true), wide = CodePainter.width(String(decoding: units[start..<min(start + length, units.count)], as: UTF16.self), font: font, exact: true)
+            guard from < room else { continue }
+            ctx.setFillColor(look.highlight)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: x + from - 1, y: 2, width: min(wide, room - from) + 2, height: height - 4), cornerWidth: 3, cornerHeight: 3, transform: nil))
+            ctx.fillPath()
+        }
+        CodePainter.words(ctx, String(decoding: units, as: UTF16.self), font: font, colour: look.dim, x: x, height: height, room: room)
+    }
+
+    /// The row at so far from the top of the list.
+    private func index(at y: CGFloat) -> Int? {
+        guard y >= 0, y < full else { return nil }
+        var (a, b) = (0, lines.count)
+        while b - a > 1 {
+            let m = (a + b) / 2
+            if tops[m] <= y { a = m } else { b = m }
+        }
+        return a
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -239,10 +311,7 @@ final class PaletteList: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
-    private func at(_ e: NSEvent) -> Int? {
-        let i = Int((convert(e.locationInWindow, from: nil).y + offset) / row)
-        return lines.indices.contains(i) ? i : nil
-    }
+    private func at(_ e: NSEvent) -> Int? { index(at: convert(e.locationInWindow, from: nil).y + offset) }
 
     override func mouseMoved(with event: NSEvent) {
         // A list that came under a pointer at rest isn't chosen from.

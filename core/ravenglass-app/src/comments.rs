@@ -218,6 +218,14 @@ impl Model {
         self.touch(out);
     }
 
+    /// Words for the box that is open, if nothing is written there yet.
+    pub(crate) fn suggest(&mut self, text: String, out: &mut Out) {
+        let is_empty = self.saved.drafts.iter().any(|d| Some(d.id) == self.writing && d.text.trim().is_empty());
+        if is_empty {
+            self.type_comment(text, out);
+        }
+    }
+
     /// The box goes. What is in it is kept, if there is anything.
     pub(crate) fn put_away(&mut self) {
         let Some(i) = self.writing.take().and_then(|id| self.saved.drafts.iter().position(|d| d.id == id)) else { return };

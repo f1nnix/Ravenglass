@@ -1,6 +1,7 @@
 // A thread of the merge request under its line: who said what. Like the box
 // of a comment it has room of its own in the column of the code. One that is
-// folded, as a resolved one is at first, takes a single row.
+// folded, as a resolved one is at first, takes a single row. A remark of the
+// guide stands there too, in the colour of its kind.
 
 import AppKit
 import Islands
@@ -13,6 +14,11 @@ final class ThreadBox: NSView, Styled {
     var onResolve: (Bool) -> Void = { _ in }
     /// A comment of the user's own is to be changed.
     var onEdit: (UInt64) -> Void = { _ in }
+    /// Of a remark: a link to a place in the code, by its number; it isn't to
+    /// be seen any more; its words are to be a comment.
+    var onPlace: (UInt32) -> Void = { _ in }
+    var onDismiss: () -> Void = {}
+    var onDiscuss: () -> Void = {}
     /// A key that isn't for a text that is only read.
     var onKey: (NSEvent) -> Void = { _ in }
 
@@ -21,6 +27,8 @@ final class ThreadBox: NSView, Styled {
         var item: ThreadItem
         /// The box for the answer is under it: no need to ask for it.
         var isAnswered: Bool
+        /// The line can be commented on.
+        var takesComments: Bool
         var width: CGFloat
         var text: NSAttributedString
         var height: CGFloat
@@ -29,6 +37,7 @@ final class ThreadBox: NSView, Styled {
     }
 
     private(set) var fit: Fit?
+    private let tint = CALayer()
     private let text = ThreadText(ThreadText.container())
     private let reply = WordButton(""), resolve = WordButton(""), fold = IconButton("chevron.up", size: Island.Icon.small), row = FoldedThread()
 
@@ -43,13 +52,14 @@ final class ThreadBox: NSView, Styled {
         layer?.cornerRadius = Island.Radius.block
         layer?.borderWidth = Island.Stroke.line
         layer?.masksToBounds = true
+        layer?.addSublayer(tint)
         for v in [text, reply, resolve, fold, row] as [NSView] { addSubview(v) }
-        fold.name(tr("Fold the thread"))
         fold.onPress = { [weak self] in self?.onToggle() }
         row.onPress = { [weak self] in self?.onToggle() }
-        reply.onPress = { [weak self] in self?.onReply() }
-        resolve.onPress = { [weak self] in if let t = self?.fit?.item { self?.onResolve(!t.isResolved) } }
+        reply.onPress = { [weak self] in self?.fit?.item.remark == nil ? self?.onReply() : self?.onDiscuss() }
+        resolve.onPress = { [weak self] in if let t = self?.fit?.item { t.remark == nil ? self?.onResolve(!t.isResolved) : self?.onDismiss() } }
         text.onEdit = { [weak self] in self?.onEdit($0) }
+        text.onPlace = { [weak self] in self?.onPlace($0) }
         text.onKey = { [weak self] in self?.onKey($0) }
         restyle()
     }
@@ -57,10 +67,19 @@ final class ThreadBox: NSView, Styled {
     required init?(coder: NSCoder) { fatalError() }
 
     func restyle() {
-        layer?.backgroundColor = Look.now.host
-        layer?.borderColor = Look.now.line
+        ground()
         text.selectedTextAttributes = [.backgroundColor: Look.now.selection.ns]
         text.linkTextAttributes = [.cursor: NSCursor.pointingHand]
+    }
+
+    private func ground() {
+        let kind = fit?.item.remark
+        layer?.backgroundColor = Look.now.host
+        layer?.borderColor = kind == nil ? Look.now.line : nil
+        layer?.borderWidth = kind == nil ? Island.Stroke.line : 0
+        // It is seen through, and there is a changed line behind it.
+        tint.isHidden = kind == nil
+        tint.backgroundColor = kind.map { Look.now.colors.ground($0.facet).cg }
     }
 
     // ----- its size -----------------------------------------------------------------
@@ -70,7 +89,7 @@ final class ThreadBox: NSView, Styled {
         return (c.layoutManager!.textStorage!, c.layoutManager!, c)
     }()
 
-    static func fit(_ t: ThreadItem, isAnswered: Bool, width: CGFloat, project: URL?) -> Fit {
+    static func fit(_ t: ThreadItem, isAnswered: Bool, width: CGFloat, project: URL?, takesComments: Bool = true) -> Fit {
         let string = t.isUnfolded ? NoteText.make(t, project: project) : NSAttributedString()
         var height = Island.Button.height
         if t.isUnfolded {
@@ -80,7 +99,7 @@ final class ThreadBox: NSView, Styled {
             manager.ensureLayout(for: container)
             height = y + manager.usedRect(for: container).height.rounded(.up) + (isAnswered ? y : 4 + Island.Button.height + 4)
         }
-        return Fit(item: t, isAnswered: isAnswered, width: width, text: string, height: height, time: CACurrentMediaTime())
+        return Fit(item: t, isAnswered: isAnswered, takesComments: takesComments, width: width, text: string, height: height, time: CACurrentMediaTime())
     }
 
     /// The text goes round the arrow in the corner.
@@ -96,13 +115,20 @@ final class ThreadBox: NSView, Styled {
         fit = f
         let isOpen = f.item.isUnfolded
         (row.isHidden, text.isHidden, fold.isHidden, reply.isHidden) = (isOpen, !isOpen, !isOpen, !isOpen || f.isAnswered)
-        reply.title = tr(f.item.hasDraft ? "Finish the Reply" : "Reply")
-        resolve.title = tr(f.item.isResolved ? "Reopen" : "Resolve")
-        (resolve.isHidden, resolve.isEnabled) = (reply.isHidden || !f.item.canResolve, !f.item.isTurning)
+        if f.item.remark != nil {
+            (reply.title, resolve.title) = (tr("Comment…"), tr("Dismiss"))
+            (reply.isHidden, resolve.isHidden, resolve.isEnabled) = (!isOpen || !f.takesComments, !isOpen, true)
+        } else {
+            reply.title = tr(f.item.hasDraft ? "Finish the Reply" : "Reply")
+            resolve.title = tr(f.item.isResolved ? "Reopen" : "Resolve")
+            (resolve.isHidden, resolve.isEnabled) = (reply.isHidden || !f.item.canResolve, !f.item.isTurning)
+        }
+        fold.name(tr(f.item.remark == nil ? "Fold the thread" : "Fold the remark"))
+        if was?.item.remark != f.item.remark { ground() }
         if isOpen {
             Self.shape(text.textContainer!, f.width)
             if was?.text !== f.text { text.textStorage?.setAttributedString(f.text) }
-            text.setAccessibilityLabel(tr("Thread"))
+            text.setAccessibilityLabel(f.item.remark?.name ?? tr("Thread"))
         } else {
             row.show(f.item)
         }
@@ -113,12 +139,13 @@ final class ThreadBox: NSView, Styled {
         super.layout()
         guard let f = fit else { return }
         row.frame = bounds
+        Motion.still { tint.frame = bounds }
         let inside = bounds.width - 2 * Self.x, foot = f.isAnswered ? Self.y : 4 + Island.Button.height + 4
         text.frame = NSRect(x: Self.x, y: Self.y, width: inside, height: max(0, f.height - Self.y - foot))
         fold.frame = NSRect(x: bounds.width - 4 - Island.Button.width, y: 4, width: Island.Button.width, height: Island.Button.height)
         // Its words stand in line with the text over them.
         reply.frame = NSRect(x: Self.x - Island.Button.pad - 2, y: f.height - 4 - Island.Button.height, width: reply.fit.width, height: Island.Button.height)
-        resolve.frame = NSRect(x: reply.frame.maxX + 2, y: reply.frame.minY, width: resolve.fit.width, height: Island.Button.height)
+        resolve.frame = NSRect(x: reply.isHidden ? reply.frame.minX : reply.frame.maxX + 2, y: reply.frame.minY, width: resolve.fit.width, height: Island.Button.height)
     }
 
     /// Between its parts it is no code.
@@ -141,15 +168,15 @@ private final class FoldedThread: Pressable {
         super.init(radius: Island.Radius.block)
         arrow.imageScaling = .scaleNone
         for v in [arrow, author, line, about] as [NSView] { addSubview(v) }
-        setAccessibilityLabel(tr("Unfold the thread"))
-        toolTip = tr("Unfold the thread")
         restyle()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ t: ThreadItem) {
-        author.stringValue = t.notes[0].author
+        toolTip = tr(t.remark == nil ? "Unfold the thread" : "Unfold the remark")
+        setAccessibilityLabel(toolTip)
+        author.stringValue = t.remark?.name ?? t.notes[0].author
         line.stringValue = NoteText.line(t.notes[0])
         about.stringValue = [t.notes.count > 1 ? count("%lld comments", t.notes.count) : nil, t.isResolved ? tr("resolved") : nil].compactMap { $0 }.joined(separator: " · ")
         needsLayout = true
@@ -181,6 +208,9 @@ private final class FoldedThread: Pressable {
 final class ThreadText: NSTextView, NSTextViewDelegate {
     var onKey: (NSEvent) -> Void = { _ in }
     var onEdit: (UInt64) -> Void = { _ in }
+    /// A place in the code, and a block, by its number in the guide.
+    var onPlace: (UInt32) -> Void = { _ in }
+    var onBlock: (Int) -> Void = { _ in }
 
     /// Of an older kind, which can be measured without a view.
     static func container(_ manager: NSLayoutManager = NSLayoutManager()) -> NSTextContainer {
@@ -211,8 +241,24 @@ final class ThreadText: NSTextView, NSTextViewDelegate {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        if let own = link as? String { UInt64(own.dropFirst(NoteText.edit.count)).map(onEdit) } else { (link as? URL).map { AppDelegate.shared.openLink($0) } }
+        if let own = link as? String {
+            let number = own.drop { $0 != ":" }.dropFirst()
+            if own.hasPrefix(NoteText.edit) { UInt64(number).map(onEdit) } else if own.hasPrefix(NoteText.place) { UInt32(number).map(onPlace) } else { Int(number).map(onBlock) }
+        } else { (link as? URL).map { AppDelegate.shared.openLink($0) } }
         return true
+    }
+
+    /// For the self-check: the middle of a link's words in the window, from its
+    /// top left corner.
+    func link(_ words: String) -> NSPoint? {
+        guard let textContainer, let layoutManager, let window else { return nil }
+        var found: NSRect?
+        attributedString().enumerateAttribute(.link, in: NSRange(location: 0, length: string.utf16.count)) { link, r, stop in
+            guard link != nil, (string as NSString).substring(with: r) == words else { return }
+            found = layoutManager.boundingRect(forGlyphRange: layoutManager.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: textContainer)
+            stop.pointee = true
+        }
+        return found.map { convert(NSPoint(x: $0.midX, y: $0.midY), to: nil) }.map { NSPoint(x: $0.x, y: window.frame.height - $0.y) }
     }
 
     /// What was chosen here isn't chosen any more when something else is.

@@ -72,6 +72,26 @@ pub fn near<'a>(blocks: &'a [Block], text: &Text, lines: Range<u32>) -> Option<&
     first.or_else(under).or_else(|| around(blocks, lines.start))
 }
 
+/// All of what is defined at a line: the notes over it, what is under it, and
+/// the line that closes it.
+pub fn whole(text: &Text, line: u32) -> Range<u32> {
+    let of = |l: u32| (l < text.len() as u32).then(|| indent(text.line(l as usize))).flatten();
+    let begins = |l: u32, with: &[&str]| with.iter().any(|w| text.line(l as usize).trim_start().starts_with(w));
+    let Some(own) = of(line) else { return line..line + 1 };
+    let is_note = |l: u32| of(l).is_some_and(|i| i == own && begins(l, &["//", "/*", "*", "#", "--", "@", ";"]) || i == own + 1 && begins(l, &["*"]));
+    let start = (0..line).rev().take_while(|l| is_note(*l)).last().unwrap_or(line);
+    let mut end = line + 1;
+    for l in line + 1..text.len() as u32 {
+        match of(l) {
+            None => {}
+            // `) -> Order {`, `{` in a line of its own, `}`
+            Some(i) if i > own || i == own && begins(l, &["}", ")", "]", "{", "end"]) => end = l + 1,
+            Some(_) => break,
+        }
+    }
+    start..end
+}
+
 fn around(blocks: &[Block], line: u32) -> Option<&Block> {
     let before = blocks.partition_point(|b| b.head <= line);
     blocks[..before].iter().rev().find(|b| b.holds(line))
@@ -108,6 +128,15 @@ pub fn outline(blocks: &[Block], text: &Text) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_definition_is_taken_with_its_notes_and_its_end() {
+        let t = Text::new("use a;\n\n/// It pays.\n#[test]\nfn pay(\n    a: A,\n) -> B {\n    one();\n\n    two();\n}\n\nfn next() {}\nlet x = 1;\n".into());
+        assert_eq!(whole(&t, 4), 2..11);
+        assert_eq!(whole(&t, 12), 12..13);
+        let c = Text::new("  /**\n   * Pays.\n   */\n  void pay()\n  {\n    one();\n  }\n  int n;\n".into());
+        assert_eq!(whole(&c, 3), 0..7);
+    }
 
     fn of(text: &str) -> (Text, Vec<Block>) {
         let t = Text::new(text.into());

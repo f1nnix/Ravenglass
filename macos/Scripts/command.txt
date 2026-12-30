@@ -1,0 +1,77 @@
+# What an agent asks and shows while the reader reads: the command is run as
+# it does, from outside.
+open $SHOP
+key return
+until stage review
+tell status
+expect ended 0
+# The folder's own name, not another one that leads there too.
+tell open
+expect ended 0
+expect windows 1
+tell show Sources/Nowhere.swift
+expect ended 1
+tell guide check $SCRIPTS/guide.md
+expect said The guide is good.
+expect guided false
+tell guide set $SCRIPTS/guide.md
+expect guided true
+key space
+key space
+wait
+expect path Sources/Billing/DiscountRule.swift
+# The agent changes the code: the guide holds, and says what is new.
+run printf '\nlet rate = 2\n' >> Sources/Billing/Discount.swift
+until changed 6
+expect blocks - What a discount is 17, + How an order goes on 9, + Tidying up 59, + Not in the guide 4
+tell guide get
+expect ended 0
+# What is shown while it answers, and what the reader has selected.
+tell show Sources/Orders/Order.swift:41-42
+expect ended 0
+expect path Sources/Orders/Order.swift
+expect lines-selected :41-42
+tell define Sources/Orders/Order.swift:8#Discount
+expect ended 0
+expect said Sources/Billing/Discount.swift:4 struct Discount {
+tell uses Discount
+expect ended 0
+tell find no such words
+expect said Nothing has these words.
+# A newer one takes its place, and only says so.
+tell guide set $SCRIPTS/guide.md
+expect toast The guide is a newer one now
+expect path Sources/Orders/Order.swift
+do toggleOrder: Show the List by Files
+wait
+do toggleOrder: Show the List by Blocks
+wait
+# It is there the next time.
+again
+until stage review
+expect guided true
+expect by-blocks true
+do removeGuide: Remove the Guide
+wait
+expect guided false
+expect toast The guide is removed
+expect blocks
+# Who is typing keeps the keyboard: the guide comes without its page.
+key ]
+wait
+do find:
+type let
+wait
+tell guide set $SCRIPTS/guide.md
+expect ended 0
+expect toast There is a guide to this change now
+expect guided true
+expect finding true
+type x
+key esc
+wait
+expect finding false
+do removeGuide: Remove the Guide
+wait
+cannot showGuide:
+cannot toggleOrder:

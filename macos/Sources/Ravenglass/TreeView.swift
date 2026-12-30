@@ -1,5 +1,6 @@
-// The list of files. A row is told by its path, so whatever comes and goes
-// round it, the file that is read stays at its place on the screen.
+// The list of files, or of the guide's blocks with their files. A row is told
+// by its path, so whatever comes and goes round it, the file that is read
+// stays at its place on the screen.
 
 import AppKit
 import Islands
@@ -13,15 +14,25 @@ struct TreeRow: Equatable {
     var added, removed: Int
     /// Threads that aren't resolved; a comment that isn't sent.
     var threads = 0, isWritten = false
-    /// The page of the merge request, before all files.
+    /// The block of the guide that it is, or whose part of the file it is.
+    var block: Int?
+    /// The agent thinks that a glance is enough.
+    var isSkim = false
+    /// The page of the merge request, and that of the guide: before all files.
     var isTalk: Bool { path.isEmpty }
+    var isGuide: Bool { path == Self.guide }
+    var isPage: Bool { isTalk || isGuide }
+    var isBlock: Bool { isFolder && block != nil }
+    /// A file may be in several blocks.
+    var key: String { isFolder || block == nil ? path : "\(path)\n\(block!)" }
+    static let guide = "/"
 
-    /// `ravenglass_ffi::packed::rows`
-    static func read(_ data: Data) -> [TreeRow] {
+    /// `ravenglass_ffi::packed::rows`. `titles`: of the blocks.
+    static func read(_ data: Data, titles: [String]) -> [TreeRow] {
         guard data.count >= 4 else { return [] }
-        let n = Int(data.prefix(4).numbers[0]), head = data.dropFirst(4).prefix(n * 32).numbers, text = data.startIndex + 4 + n * 32
+        let n = Int(data.prefix(4).numbers[0]), head = data.dropFirst(4).prefix(n * 36).numbers, text = data.startIndex + 4 + n * 36
         return (0..<n).map { i in
-            let v = head[i * 8..<i * 8 + 8].map(Int.init), flags = v[6]
+            let v = head[i * 9..<i * 9 + 9].map(Int.init), flags = v[6], block = v[8] > 0 ? v[8] - 1 : nil
             let path = data[text + v[0]..<text + v[0] + v[1]]
             let status: FileStatus? = switch flags >> 8 {
             case 1: .added
@@ -30,10 +41,12 @@ struct TreeRow: Equatable {
             case 4: .renamed
             default: nil
             }
+            let whole = String(decoding: path, as: UTF8.self)
+            let name = path.isEmpty ? tr("Discussion") : whole == guide ? tr("Guide") : flags & 1 != 0 ? block.map { $0 < titles.count ? titles[$0] : tr("Not in the guide") } : nil
             return TreeRow(
-                path: String(decoding: path, as: UTF8.self), name: path.isEmpty ? tr("Discussion") : String(decoding: path.suffix(v[2]), as: UTF8.self), depth: v[3],
+                path: whole, name: name ?? String(decoding: path.suffix(v[2]), as: UTF8.self), depth: v[3],
                 isFolder: flags & 1 != 0, isOpen: flags & 2 != 0, isChanged: flags & 4 != 0, isRead: flags & 8 != 0, isAgain: flags & 16 != 0, isPicked: flags & 32 != 0,
-                status: status, added: v[4], removed: v[5], threads: v[7], isWritten: flags & 64 != 0)
+                status: status, added: v[4], removed: v[5], threads: v[7], isWritten: flags & 64 != 0, block: block, isSkim: flags & 128 != 0)
         }
     }
 }
@@ -44,6 +57,8 @@ final class TreeView: NSView, PageEvents, Styled {
     var makeMenu: (TreeRow) -> NSMenu? = { _ in nil }
 
     private(set) var rows: [TreeRow] = []
+    /// How many blocks the guide has.
+    var blocks = 0
     private var index: [String: Int] = [:]
     private var layers: [String: RowLayer] = [:]
     private var free: [RowLayer] = []
@@ -86,18 +101,18 @@ final class TreeView: NSView, PageEvents, Styled {
         guard next != rows else { return }
         let old = rows, oldIndex = index, before = scroll.offset
         rows = next
-        index = Dictionary(next.indices.map { (next[$0].path, $0) }, uniquingKeysWith: { a, _ in a })
+        index = Dictionary(next.indices.map { (next[$0].key, $0) }, uniquingKeysWith: { a, _ in a })
         let seen = { (i: Int) in CGFloat(i) * self.row >= before - self.row / 2 && CGFloat(i + 1) * self.row <= before + self.scroll.view + self.row / 2 }
         let isThere = { (p: String?) -> String? in
             guard let p, let i = oldIndex[p], seen(i), self.index[p] != nil else { return nil }
             return p
         }
         let first = max(0, Int((before / row).rounded(.up)))
-        let wasPicked = old.first { $0.isPicked }?.path, nowPicked = next.first { $0.isPicked }?.path
+        let wasPicked = old.first { $0.isPicked }?.key, nowPicked = next.first { $0.isPicked }?.key
         // The one that was picked has left the list: what is above it stays,
         // and the rest closes up.
         let stays = isThere(wasPicked) ?? (wasPicked.map { index[$0] == nil } ?? false ? nil : isThere(nowPicked))
-        let pin = isThere(hold) ?? stays ?? old.dropFirst(first).first { isThere($0.path) != nil }?.path
+        let pin = isThere(hold) ?? stays ?? old.dropFirst(first).first { isThere($0.key) != nil }?.key
         hold = nil
         let most = max(0, CGFloat(next.count) * row + scroll.tail - scroll.view)
         let after = min(max(pin.map { before + CGFloat(index[$0]! - oldIndex[$0]!) * row } ?? before, 0), most)
@@ -110,18 +125,18 @@ final class TreeView: NSView, PageEvents, Styled {
             let from = { (y: CGFloat, to: CGFloat) in min(max((y - before) - (to - after), -self.scroll.view), self.scroll.view) }
             for i in visible {
                 let r = next[i], y = CGFloat(i) * row
-                if let l = was.removeValue(forKey: r.path) {
+                if let l = was.removeValue(forKey: r.key) {
                     let delta = from(l.position.y, y), turned = l.row?.isOpen != r.isOpen
                     put(l, r, y)
-                    layers[r.path] = l
+                    layers[r.key] = l
                     if soft { Motion.move(l, from: delta) }
                     if turned { l.turn(soft: soft) }
                 } else {
                     let l = layer()
                     put(l, r, y)
                     l.turn(soft: false)
-                    layers[r.path] = l
-                    if soft, let o = oldIndex[r.path] { Motion.move(l, from: from(CGFloat(o) * row, y)) } else if soft { Motion.fadeIn(l) }
+                    layers[r.key] = l
+                    if soft, let o = oldIndex[r.key] { Motion.move(l, from: from(CGFloat(o) * row, y)) } else if soft { Motion.fadeIn(l) }
                 }
             }
             for (path, l) in was {
@@ -169,14 +184,14 @@ final class TreeView: NSView, PageEvents, Styled {
         Motion.still {
             var next: [String: RowLayer] = [:], missing: [Int] = []
             for i in visible {
-                if let l = layers.removeValue(forKey: rows[i].path) { next[rows[i].path] = l } else { missing.append(i) }
+                if let l = layers.removeValue(forKey: rows[i].key) { next[rows[i].key] = l } else { missing.append(i) }
             }
             layers.values.forEach(retire)
             for i in missing {
                 let l = layer()
                 put(l, rows[i], CGFloat(i) * row)
                 l.turn(soft: false)
-                next[rows[i].path] = l
+                next[rows[i].key] = l
             }
             layers = next
         }
@@ -199,6 +214,7 @@ final class TreeView: NSView, PageEvents, Styled {
     }
 
     private func put(_ l: RowLayer, _ r: TreeRow, _ y: CGFloat) {
+        l.blocks = blocks
         let size = CGSize(width: bounds.width, height: row)
         l.position = CGPoint(x: 0, y: y)
         l.opacity = 1
@@ -210,12 +226,14 @@ final class TreeView: NSView, PageEvents, Styled {
 
     final class RowLayer: CALayer {
         var row: TreeRow?
+        /// How many the guide has.
+        var blocks = 0
         private let arrow = CAShapeLayer()
 
         /// The middle of an arrow so many folders deep.
         private static func arrowX(_ depth: Int) -> CGFloat { Island.Row.arrow + 8 + CGFloat(depth) * Island.Row.indent }
         /// What didn't change is there, but not in the way.
-        private static func strength(_ r: TreeRow) -> CGFloat { r.isChanged || r.isPicked ? 1 : 0.45 }
+        private static func strength(_ r: TreeRow) -> CGFloat { r.isChanged ? 1 : r.isPicked ? 0.7 : 0.45 }
 
         override init() {
             super.init()
@@ -264,14 +282,23 @@ final class TreeView: NSView, PageEvents, Styled {
                 ctx.fill(CGRect(x: x, y: 0, width: Island.Stroke.line, height: h))
             }
             ctx.setAlpha(Self.strength(r))
-            if r.isTalk {
+            if r.isGuide {
+                Symbols.draw(ctx, "map", size: Island.Icon.row, colour: look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2, y: h / 2))
+            } else if let b = r.block, r.isFolder {
+                // Its number, as on the page. What is in no block has none.
+                let number = r.path == "/\(blocks)" ? "–" : (b + 1).formatted(), font = Island.Text.number.font
+                CodePainter.words(ctx, number, font: font, colour: look.dim, x: Island.Row.icon + (Island.Row.iconBox - CodePainter.width(number, font: font)) / 2 + shift, height: h)
+                if r.isRead {
+                    check(ctx, right, h)
+                    right -= 18
+                } else {
+                    if r.isAgain { dot(ctx, &right, h) }
+                    if r.added > 0 { right -= CodePainter.words(ctx, r.added.formatted(), font: font, colour: look.faint, x: right, height: h, right: true) + 8 }
+                }
+            } else if r.isTalk {
                 // The bubble says it here as at the files, but it is its icon.
                 Symbols.draw(ctx, "text.bubble", size: Island.Icon.row, colour: r.isWritten ? look.accent : look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2, y: h / 2))
-                if r.isAgain {
-                    ctx.setFillColor(look.accent)
-                    ctx.fillEllipse(in: CGRect(x: right - 8, y: h / 2 - 3, width: 6, height: 6))
-                    right -= 18
-                }
+                if r.isAgain { dot(ctx, &right, h) }
                 if r.threads > 0 { right -= CodePainter.words(ctx, r.threads.formatted(), font: Island.Text.number.font, colour: look.dim, x: right, height: h, right: true) + 8 }
             } else if r.isFolder {
                 Symbols.draw(ctx, "folder", size: Island.Icon.row, colour: look.dim, middle: CGPoint(x: Island.Row.icon + Island.Row.iconBox / 2 + shift, y: h / 2))
@@ -288,20 +315,27 @@ final class TreeView: NSView, PageEvents, Styled {
                     check(ctx, right, h)
                     right -= 18
                 } else if r.isAgain {
-                    ctx.setFillColor(look.accent)
-                    ctx.fillEllipse(in: CGRect(x: right - 8, y: h / 2 - 3, width: 6, height: 6))
-                    right -= 18
+                    dot(ctx, &right, h)
                 } else if r.added + r.removed > 0 {
                     right -= CodePainter.words(ctx, (r.added + r.removed).formatted(), font: Island.Text.number.font, colour: look.faint, x: right, height: h, right: true) + 8
                 }
             }
-            if !r.isTalk, r.threads > 0 || r.isWritten {
+            if !r.isPage, r.threads > 0 || r.isWritten {
                 if r.threads > 1 { right -= CodePainter.words(ctx, r.threads.formatted(), font: Island.Text.number.font, colour: look.dim, x: right, height: h, right: true) + 3 }
                 Symbols.draw(ctx, "text.bubble", size: Island.Icon.small, colour: r.isWritten ? look.accent : look.dim, middle: CGPoint(x: right - 6, y: h / 2))
                 right -= 20
             }
             let x = Island.Row.label + shift
-            CodePainter.words(ctx, r.name, font: Island.Text.row.font, colour: r.isRead || r.status == .deleted ? look.dim : look.text, x: x, height: h, room: right - x, middle: !r.isFolder, strike: r.status == .deleted)
+            let w = CodePainter.words(ctx, r.name, font: Island.Text.row.font, colour: r.isRead || r.isSkim || r.status == .deleted ? look.dim : look.text, x: x, height: h, room: right - x, middle: !r.isFolder, strike: r.status == .deleted)
+            // In a block there are no folders: where the file is, is said after it.
+            guard r.block != nil, !r.isFolder, let end = r.path.lastIndex(of: "/"), right - x - w - 8 > 40 else { return }
+            CodePainter.words(ctx, String(r.path[..<end]), font: Island.Text.small.font, colour: look.dim, x: x + w + 8, height: h, room: right - x - w - 8, middle: true)
+        }
+
+        @MainActor private func dot(_ ctx: CGContext, _ right: inout CGFloat, _ h: CGFloat) {
+            ctx.setFillColor(Look.now.accent)
+            ctx.fillEllipse(in: CGRect(x: right - 8, y: h / 2 - 3, width: 6, height: 6))
+            right -= 18
         }
     }
 
@@ -338,7 +372,7 @@ final class TreeView: NSView, PageEvents, Styled {
 
     func down(_ e: NSEvent, at p: NSPoint) {
         guard let i = row(at: p) else { return }
-        hold = rows[i].path
+        hold = rows[i].key
         onPick(rows[i])
     }
 
@@ -346,7 +380,7 @@ final class TreeView: NSView, PageEvents, Styled {
     func up(_ e: NSEvent, at p: NSPoint) {}
 
     func moved(at p: NSPoint?) {
-        let i = p.flatMap(row), path = i.map { rows[$0].path }
+        let i = p.flatMap(row), path = i.map { rows[$0].key }
         Motion.still {
             if let i {
                 (hovered.position, hovered.bounds.size, hovered.isHidden) = (CGPoint(x: 0, y: CGFloat(i) * row), CGSize(width: bounds.width, height: row), rows[i].isPicked)
@@ -358,7 +392,10 @@ final class TreeView: NSView, PageEvents, Styled {
         hover = path
         scroll.page.toolTip = i.map { i in
             let r = rows[i], size = Words.size(r.added, r.removed)
-            return [r.isTalk ? r.name : r.path, size.isEmpty ? nil : size, r.threads > 0 ? count("%lld threads", r.threads) : nil, r.isWritten ? tr("A comment isn’t sent") : nil, r.isAgain ? tr("New since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
+            if r.isBlock {
+                return [r.name, r.isRead ? tr("Read") : count("%lld changed lines left", r.added), r.isSkim ? tr("A glance is enough, the agent thinks") : nil, r.isAgain ? tr("Changed since the guide was written") : nil].compactMap { $0 }.joined(separator: "\n")
+            }
+            return [r.isPage ? r.name : r.path, size.isEmpty ? nil : size, r.threads > 0 ? count(r.block == nil ? "%lld threads" : "%lld threads and remarks", r.threads) : nil, r.isWritten ? tr("A comment isn’t sent") : nil, r.isAgain ? tr("New since you read it") : nil].compactMap { $0 }.joined(separator: "\n")
         }
     }
 
@@ -372,7 +409,7 @@ final class TreeView: NSView, PageEvents, Styled {
             e.press = { [weak self] in self?.onPick(r) }
             e.setAccessibilityRole(.row)
             e.setAccessibilityParent(self)
-            let state = r.isFolder ? r.isRead ? "\(tr("Folder")), \(tr("Read"))" : tr("Folder") : r.isRead ? tr("Read") : r.isAgain ? tr("New since you read it") : r.isTalk ? "" : r.isChanged ? tr("Changed") : tr("Not changed")
+            let state = r.isFolder ? [r.isBlock ? tr("Block") : tr("Folder"), r.isRead ? tr("Read") : nil].compactMap { $0 }.joined(separator: ", ") : r.isRead ? tr("Read") : r.isAgain ? tr("New since you read it") : r.isPage ? "" : r.isChanged ? tr("Changed") : tr("Not changed")
             e.setAccessibilityLabel([r.name, state].filter { !$0.isEmpty }.joined(separator: ", "))
             e.setAccessibilitySelected(r.isPicked)
             e.setAccessibilityFrameInParentSpace(NSRect(x: 0, y: bounds.height - (CGFloat(i + 1) * row - scroll.offset), width: bounds.width, height: row))
@@ -387,7 +424,7 @@ final class TreeView: NSView, PageEvents, Styled {
 
     /// For the self-check: where the rows are on the screen.
     var picture: [String: CGFloat] {
-        Dictionary(uniqueKeysWithValues: visible.map { (rows[$0].path, CGFloat($0) * row - scroll.offset) })
+        Dictionary(uniqueKeysWithValues: visible.map { (rows[$0].key, CGFloat($0) * row - scroll.offset) })
     }
 }
 

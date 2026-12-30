@@ -1,0 +1,158 @@
+# From a name to where it is defined, in whatever file, and back.
+open $SHOP
+key return
+expect path Sources/Billing/DiscountRule.swift
+expect back false
+cannot goBack:
+cannot goForward:
+cannot showDefinition:
+click 140 284
+wait
+expect path Sources/Orders/Order.swift
+# `[Discount]`: a link while ⌘ is held; what isn't a name is none.
+hold-point 520 196
+expect follows Discount
+shot link
+hold-point 345 196
+expect follows
+hold-point 900 196
+expect follows
+hold-point 520 196
+let-go
+expect follows
+# It is in a file that didn't change: that can be seen, and it is in the list.
+follow 520 196
+expect path Sources/Billing/Discount.swift
+expect selected Discount
+expect status not changed
+expect changed 5
+expect files Sources/Billing/Discount.swift Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+shot unchanged
+# And back, to the very place.
+hold
+press Go back
+wait
+expect path Sources/Orders/Order.swift
+expect files Sources/Billing/DiscountRule.swift Sources/Billing/Invoice.swift Sources/Billing/Tax.swift Sources/Orders/Order.swift Tests/OrderFlowTests.swift
+do goForward: Go Forward
+wait
+expect path Sources/Billing/Discount.swift
+held code
+cannot goForward:
+do goBack: Go Back
+wait
+# Scrolled before it is left: there again after it.
+roll 700 400 20 20
+wait
+hold
+do goToFile:
+wait
+type Invoice
+wait
+key return
+until path Sources/Billing/Invoice.swift
+wait
+do goBack:
+wait
+expect path Sources/Orders/Order.swift
+held code
+# What is defined here is looked for elsewhere: where it is used.
+do goToFile:
+wait
+type Discount.swift
+wait
+key return
+until path Sources/Billing/Discount.swift
+wait
+follow 420 116
+expect palette uses
+expect lines Order.swift:8, Discount.swift:3
+shot uses
+key return
+until path Sources/Orders/Order.swift
+wait
+expect selected Discount
+# Several definitions: the reader chooses; typing makes them fewer.
+run printf 'struct Till {\n    func close(_ order: Order, _ more: OrderList) throws {\n        try print(more.step1([]), order.step4([]))\n        try print(unknown.step2([]), OrderError.self)\n    }\n}\n' > Sources/Orders/Till.swift
+do goToFile:
+wait
+type Till.swift
+wait
+key return
+until path Sources/Orders/Till.swift
+wait
+# `more.step1`: its type is known.
+follow 535 96
+expect path Sources/Orders/OrderList.swift
+expect selected step1
+do goBack:
+wait
+follow 560 116
+expect palette definitions
+shot definitions
+expect lines Order.swift:31, OrderList.swift:29, Invoice.swift:29, Discount.swift:29, OrderFlowTests.swift:29
+type orderl
+wait
+expect lines OrderList.swift:29
+key return
+until path Sources/Orders/OrderList.swift
+expect selected step2
+do goBack:
+wait
+# Nowhere: where it is used, and that is said.
+follow 670 116
+expect palette not-defined
+expect says It isn’t defined in these files, but it is used here:
+shot not-defined
+key delete
+wait
+expect palette
+# With the keyboard: a name that was found.
+do find:
+wait
+type Till
+wait
+do showUses:
+wait
+expect toast “Till” isn’t used anywhere else
+key esc
+wait
+expect selected Till
+# The strip is gone, and the code stays where it was.
+menu 400 94
+expect menu Go to the Definition, Show Where It Is Used, -, Copy, Show or Hide the Old Code, Mark as Read, -, Copy the Path, Open in Another Program, Show in Finder
+pick Show Where It Is Used
+menu 900 94
+expect menu Copy, Show or Hide the Old Code, Mark as Read, -, Copy the Path, Open in Another Program, Show in Finder
+# A name that is seen only here: to its place in the same function.
+click 620 134 2
+wait
+expect selected order
+hold
+key g
+wait
+expect selected order
+held line 3
+do goBack:
+wait
+# Where a type is used.
+do goToFile:
+wait
+type Order.swift
+wait
+key return
+until path Sources/Orders/Order.swift
+wait
+key home
+wait
+click 410 116 2
+wait
+expect selected Order
+do showUses: Show Where It Is Used
+wait
+expect palette uses
+expect lines Order.swift:3, Till.swift:2
+key esc
+wait
+expect palette
+expect selected Order

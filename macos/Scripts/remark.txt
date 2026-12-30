@@ -1,0 +1,57 @@
+# A guide to a merge request: a remark is only on this Mac till the reader
+# makes a comment of it, and sends that.
+open $SHOP
+light light
+do openRequest:
+wait
+type $GITLAB
+wait
+key return
+until lines Create a Token in the Browser…
+type test-token
+wait
+key return
+until lines Gift cards pay for an order, Taxes are rounded once, A page for the lost parcels
+key return
+window 2
+until stage review
+light light
+tell guide set $SCRIPTS/cards.md
+expect ended 0
+expect guided true
+wait
+shot remark-page
+expect rows 4
+# Both pages are before the files.
+key d
+wait
+expect stage review
+key shift+b
+wait
+link Sources/Billing/GiftCard.swift:5
+expect path Sources/Billing/GiftCard.swift
+expect lines-selected :5
+wait
+expect threads 4 question : Why is the code never changed? See [the card](guide:3).
+shot remark
+buttons
+hold
+press Comment…
+wait
+held line 2
+expect writing true
+expect threads 4 question : Why is the code never changed? See [the card](guide:3).
+shot remark-comment
+# An agent can't lead away somebody who writes.
+tell show Sources/Billing/GiftCard.swift:1
+expect ended 1
+expect said The reader has a comment open in Ravenglass, so nothing was shown. Ask again when it is sent or closed.
+expect writing true
+run ! grep -q "never changed" ../../comments
+press Send
+wait
+until drafts
+run grep -q 'Why is the code never changed? See the card.' ../../comments
+press Dismiss
+wait
+expect threads 4 Ann Lee: Why is the code never changed? See the card.

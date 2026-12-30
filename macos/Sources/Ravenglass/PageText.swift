@@ -1,6 +1,7 @@
-// What the author wrote about a merge request, set as a page: headings,
-// lists, boxes to tick, code, quotes, tables. It is one text, so all of it
-// can be chosen and copied; what isn't letters is drawn under them.
+// What the author wrote about a merge request, or an agent in a guide, set as
+// a page: headings, lists, boxes to tick, code, quotes, tables. It is one
+// text, so all of it can be chosen and copied; what isn't letters is drawn
+// under them.
 
 import AppKit
 import Islands
@@ -22,6 +23,57 @@ import RavenglassRust
         } else if let trouble = t.trouble {
             quiet(RangeWords.noThreads(trouble))
         }
+        return out
+    }
+
+    /// The guide: its introduction, then each block with how far it is read,
+    /// its words, and what the agent remarked in it. `texts`: those that were
+    /// set before; how far a block is read changes often, its words don't.
+    static func make(_ g: GuideItem, _ states: [BlockItem], _ texts: inout [String: NSAttributedString]) -> NSAttributedString {
+        let out = NSMutableAttributedString(string: g.title.isEmpty ? tr("Guide") : g.title, attributes: attributes(.title))
+        let quiet = { (s: String, above: CGFloat) in NSMutableAttributedString(string: s, attributes: attributes(.small, Look.now.dim, above: above)) }
+        let isWhole = states.last.map { $0.files == 0 } ?? true
+        add(quiet(tr(isWhole ? "An agent wrote this. No change is left out of it" : "An agent wrote this. What it left out is in the last block"), Island.Page.afterHead), to: out)
+        func text(_ s: String) {
+            let body = texts[s] ?? Markdown(nil, places: true).read(s)
+            texts[s] = body
+            if body.length > 0 { add(body, to: out) }
+        }
+        text(g.intro)
+        func block(_ i: Int, _ title: String) {
+            guard i < states.count else { return }
+            let s = states[i]
+            add(NSAttributedString(string: title, attributes: attributes(.head2, above: Island.Page.above2)), to: out)
+            let isRead = s.files > 0 && s.unread == 0
+            let lines = isRead ? tr("read") : s.left == s.added + s.removed ? count("%lld changed lines", Int(s.left)) : count("%lld changed lines left", Int(s.left))
+            let said = s.files == 0 ? [tr("Nothing of it is changed any more")] : [count("%lld files", Int(s.files)), lines, i < g.blocks.count && g.blocks[i].skim ? tr("a glance is enough") : nil, s.isOther && i < g.blocks.count ? tr("changed since this was written") : nil].compactMap { $0 }
+            let line = quiet(said.joined(separator: " · "), Island.Page.inList)
+            if s.files > 0 {
+                line.append(quiet("  ", Island.Page.inList))
+                let go = quiet(tr("Go to the Code"), Island.Page.inList)
+                go.addAttributes([.link: "block:\(i)", .foregroundColor: Look.now.accent.ns], range: NSRange(location: 0, length: go.length))
+                line.append(go)
+            }
+            add(line, to: out)
+        }
+        func remarks(_ block: UInt32?) {
+            for r in g.remarks where r.block == block {
+                let line = NSMutableAttributedString(string: r.kind.name, attributes: attributes(.head4, Look.now.colors.ink(r.kind.facet).cg, above: Island.Page.between))
+                line.append(NSAttributedString(string: "  ", attributes: attributes(.body)))
+                var a = attributes(.body, Look.now.accent)
+                (a[.link], a[.font]) = ("\(NoteText.place)\(r.place)", NSFont.monospacedSystemFont(ofSize: Island.Text.body.size - 2, weight: .regular))
+                line.append(NSAttributedString(string: r.address, attributes: a))
+                add(line, to: out)
+                add(NSAttributedString(string: NoteText.line(r.text), attributes: attributes(.body, above: Island.Page.inList)), to: out)
+            }
+        }
+        remarks(nil)
+        for (i, b) in g.blocks.enumerated() {
+            block(i, "\((i + 1).formatted())  \(b.title)")
+            text(b.text)
+            remarks(UInt32(i))
+        }
+        if let rest = states.last, rest.files > 0 { block(states.count - 1, tr("Not in the guide")) }
         return out
     }
 
@@ -48,6 +100,8 @@ import RavenglassRust
     @MainActor private final class Markdown {
         private typealias Intent = PresentationIntent
         private let project: URL?
+        /// Its links may lead into the code.
+        private let places: Bool
         private let out = NSMutableAttributedString()
         /// Quotes, by their numbers: one that goes on is the same.
         private var blocks: [Int: NSTextBlock] = [:]
@@ -55,11 +109,11 @@ import RavenglassRust
         private var gap = Island.Page.afterTitle
         private var lastItem: Int?
 
-        init(_ project: URL?) { self.project = project }
+        init(_ project: URL?, places: Bool = false) { (self.project, self.places) = (project, places) }
 
         func read(_ text: String) -> NSAttributedString {
             let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
-            guard let all = try? AttributedString(markdown: text, options: options) else {
+            guard !NoteText.isTooDeep(text), let all = try? AttributedString(markdown: text, options: options) else {
                 return NSAttributedString(string: text, attributes: attributes(.body, above: gap))
             }
             var part: [AttributedString.Runs.Run] = [], number: Int?, cells: [(Intent, [AttributedString.Runs.Run])] = []
@@ -265,6 +319,7 @@ import RavenglassRust
                 if intent.contains(.emphasized), let f = a[.font] as? NSFont { a[.font] = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
                 if intent.contains(.strikethrough) { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 if let link = (r.link ?? r.imageURL).flatMap({ NoteText.safe($0, project) }) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
+                if places, let link = NoteText.place(r.link) { (a[.link], a[.foregroundColor]) = (link, Look.now.accent.ns) }
                 out.append(NSAttributedString(string: s, attributes: a))
             }
             NoteText.link(out)

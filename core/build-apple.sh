@@ -4,7 +4,8 @@
 #   core/build-apple.sh --release      release
 #   core/build-apple.sh --universal    also for the other processor
 #
-# Makes macos/Frameworks/RavenglassRustFFI.xcframework, the binary target
+# Makes core/target/apple/<profile>/ravenglass, the command, and
+# macos/Frameworks/RavenglassRustFFI.xcframework, the binary target
 # that macos/Package.swift links, and macos/Sources/RavenglassRust, the Swift
 # side, written by uniffi's own generator from the same library. Both are
 # made, not kept: run this before `swift build`. macos/build.sh does.
@@ -37,15 +38,20 @@ fi
 out=target/apple/$profile
 mkdir -p "$out/include"
 libs=
+commands=
 for t in $targets; do
   if [ "$t" = host ]; then
-    cargo build -q -p ravenglass-ffi --lib $release
+    cargo build -q -p ravenglass-ffi -p ravenglass-command --lib --bin ravenglass $release
     libs=target/$profile/libravenglass_ffi.a
+    commands=target/$profile/ravenglass
   else
-    cargo build -q -p ravenglass-ffi --lib $release --target "$t"
+    cargo build -q -p ravenglass-ffi -p ravenglass-command --lib --bin ravenglass $release --target "$t"
     libs="$libs target/$t/$profile/libravenglass_ffi.a"
+    commands="$commands target/$t/$profile/ravenglass"
   fi
 done
+# shellcheck disable=SC2086
+lipo -create -output "$out/ravenglass" $commands
 # Unchanged: nothing for Swift to link again.
 stamp=$(cat $libs | shasum | cut -d' ' -f1)
 xcf=../macos/Frameworks/RavenglassRustFFI.xcframework

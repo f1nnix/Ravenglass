@@ -114,8 +114,9 @@ import Islands
         CTFontDrawGlyphs(small, g, at, g.count, ctx)
     }
 
-    static func width(_ s: String, font: NSFont) -> CGFloat {
-        CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [.font: font])), nil, nil, nil)).rounded(.up)
+    static func width(_ s: String, font: NSFont, exact: Bool = false) -> CGFloat {
+        let w = CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [.font: font])), nil, nil, nil))
+        return exact ? w : w.rounded(.up)
     }
 
     /// Words in the interface's font, in the middle of `height`; gives their width.

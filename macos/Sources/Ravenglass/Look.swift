@@ -116,6 +116,12 @@ extension Island.Text {
         set { set("recent", Array(newValue.prefix(12))) }
     }
 
+    /// The skill for Claude Code isn't wanted: nobody asks again.
+    static var isSkillDeclined: Bool {
+        get { get("skillDeclined") ?? false }
+        set { set("skillDeclined", newValue) }
+    }
+
     /// Copies of projects the user pointed at, so that nobody asks again.
     static var copies: [String] {
         get { get("copies") ?? [] }

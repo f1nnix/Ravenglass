@@ -6,15 +6,17 @@
 //! lacks, and with a folder of our own for new objects: the one thing that
 //! is made at all, a merged tree ([`crate::range`]), goes there.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 use ravenglass_app::{Branch, Commit, OpenError, Points, Repo};
 
 use crate::blobs::Blobs;
+use crate::texts::Texts;
 
 pub struct Git {
     program: PathBuf,
@@ -27,6 +29,25 @@ pub struct Git {
     /// Folders and files git ignores, as of the last listing: the watcher
     /// doesn't listen to them.
     pub(crate) ignored: RwLock<Vec<PathBuf>>,
+    pub(crate) elsewhere: RwLock<Elsewhere>,
+    pub(crate) texts: Texts,
+    /// The last search that was asked for.
+    pub(crate) newest: AtomicU64,
+}
+
+/// The files as they are at a commit, if that is what is read: those that
+/// are different on the disk, as of the last listing.
+#[derive(Clone, Default)]
+pub(crate) struct Elsewhere {
+    pub at: Option<String>,
+    pub files: Arc<HashSet<String>>,
+}
+
+impl Elsewhere {
+    /// Git's name for what this file is there, if the disk has another one.
+    pub fn id(&self, path: &str) -> Option<String> {
+        self.at.as_ref().filter(|_| self.files.contains(path) && !path.contains('\n')).map(|at| format!("{at}:{path}"))
+    }
 }
 
 /// A folder that is removed when it isn't needed.
@@ -139,7 +160,7 @@ impl Git {
         let mut lines = said.lines().map(PathBuf::from);
         let mut next = || lines.next().ok_or_else(|| OpenError::Failed(said.clone()));
         let (root, git_dir, common_dir, objects) = (next()?, next()?, next()?, next()?);
-        let git = Git { program: program.clone(), root, git_dir, common_dir, objects, scratch: Scratch::new(), blobs: Blobs::default(), ignored: RwLock::default() };
+        let git = Git { program: program.clone(), root, git_dir, common_dir, objects, scratch: Scratch::new(), blobs: Blobs::default(), ignored: RwLock::default(), elsewhere: RwLock::default(), texts: Texts::default(), newest: AtomicU64::new(0) };
         let repo = git.repo();
         Ok((git, repo))
     }

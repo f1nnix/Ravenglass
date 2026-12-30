@@ -42,6 +42,11 @@ enum RangeWords {
 
     /// A row of the palette, for the first point or the second.
     static func row(_ i: PaletteItem, second: Bool, main: String?) -> (symbol: String, title: String, detail: String, right: String) {
+        if let hit = i.hit {
+            let parts = i.name.split(separator: "/"), name = parts.last.map(String.init) ?? i.name
+            // A file itself has no line that is looked for.
+            return (hit.text == i.name ? "doc" : "text.alignleft", hit.text == i.name ? name : "\(name):\(hit.at.line + 1)", parts.dropLast().joined(separator: "/"), hit.at.old ? tr("old code") : i.changed ? tr("changed") : "")
+        }
         let ago = i.time > 0 ? Words.ago(i.time) : ""
         switch i.kind {
         case .fork: return ("arrow.triangle.branch", tr("The whole branch"), i.count > 0 ? count("since it left main, %lld commits", Int(i.count)) : tr("since it left main"), i.name)

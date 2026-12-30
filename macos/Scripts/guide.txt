@@ -1,0 +1,108 @@
+# A change is read by the guide that an agent made.
+open $SHOP
+key return
+until stage review
+expect guided false
+tell guide set $SCRIPTS/guide.md
+expect ended 0
+# The first guide shows its page, and all its blocks closed.
+expect guided true
+expect by-blocks true
+expect path
+expect blocks + What a discount is 17, + How an order goes on 9, + Tidying up 59, + Not in the guide 2
+shot guide-page
+light dark
+shot guide-page-dark
+light light
+# The link under a block leads to its code, and back is this page.
+link Go to the Code
+wait
+expect path Sources/Billing/DiscountRule.swift
+expect part 0
+do goBack:
+wait
+expect path
+# One key for all of it: to the end of the page, then on to the first block.
+key space
+key space
+wait
+expect path Sources/Billing/DiscountRule.swift
+expect part 0
+expect count 1 of 1
+expect threads 10 problem : A percentage above 100 gives zero, not an error. See [the rule](guide:6).
+expect blocks - What a discount is 17, + How an order goes on 9, + Tidying up 59, + Not in the guide 2
+shot guide-remark
+# A link in it leads to the place. It was on the screen already, so back is
+# where the reader was before.
+link the rule
+expect path Sources/Billing/DiscountRule.swift
+expect lines-selected :5
+do goBack:
+wait
+expect path
+key space
+wait
+expect path Sources/Billing/DiscountRule.swift
+# A file in two blocks: what belongs to the other is folded, and says so.
+key r
+key j
+wait
+expect path Sources/Orders/Order.swift
+expect part 0
+expect count 1 of 1
+expect folded 4 changed lines in “How an order goes on”, 5 changed lines in “How an order goes on”
+wheel 700 500 300
+wait
+shot guide-folded
+key r
+key j
+wait
+expect path Sources/Orders/Order.swift
+expect part 1
+expect count 1 of 2
+expect bar-size +3 −6
+# Only the changes: those of the other block are still one row.
+key f
+wait
+expect folded 2 changed lines in “What a discount is”
+shot guide-changes
+click 700 66
+wait
+expect folded
+# What was unfolded stays so.
+key f
+wait
+expect blocks - How an order goes on 9, + Tidying up 59, + Not in the guide 2
+shot guide-second
+# By files it is as it always was; the whole file is one again.
+key b
+wait
+expect by-blocks false
+expect blocks
+expect folded
+expect count 2 of 3
+expect read 1
+key b
+wait
+expect by-blocks true
+# The page, from anywhere.
+key shift+b
+wait
+expect path
+link keeps the list
+expect path Sources/Orders/Order.swift
+expect lines-selected :7-8
+do showGuide: Show the Guide
+wait
+do goBack: Go Back
+wait
+expect path Sources/Orders/Order.swift
+# To the code of a block.
+do showGuide:
+wait
+key end
+wait
+press Show the next change
+wait
+do showGuide:
+wait

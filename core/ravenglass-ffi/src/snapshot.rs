@@ -6,6 +6,8 @@ use std::sync::Arc;
 use ravenglass_app as app;
 use ravenglass_app::{ListError, OpenError, Point, ViewModel};
 
+use ravenglass_guide::RemarkKind as GuideKind;
+
 use crate::document::Document;
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +79,14 @@ pub struct OpenItem {
     pub document: Option<Arc<Document>>,
     pub document_id: u64,
     pub current: Option<u32>,
+    /// The block of the guide whose part of the file is read.
+    pub part: Option<u32>,
+    /// Changes in that part, or in the file, and which of them is `current`,
+    /// from 1.
     pub changes: u32,
+    pub nth: u32,
+    /// Changes of other blocks that are folded.
+    pub aside: Vec<AsideItem>,
     /// Changes whose old code is shown.
     pub old: Vec<u32>,
     /// Folded places that were opened, by the change after them.
@@ -100,6 +109,62 @@ pub struct OpenItem {
     pub comment: Option<CommentItem>,
     /// What is written at GitLab, from the first line to the last.
     pub threads: Vec<ThreadItem>,
+}
+
+/// A change that is the business of another block.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsideItem {
+    pub change: u32,
+    pub block: u32,
+}
+
+/// The guide, as it is written.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, Default)]
+pub struct GuideItem {
+    pub title: String,
+    /// Markdown; its links to places are `guide:` and a number.
+    pub intro: String,
+    pub blocks: Vec<GuideBlock>,
+    /// Those that aren't dismissed.
+    pub remarks: Vec<GuideRemark>,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct GuideBlock {
+    pub title: String,
+    pub text: String,
+    /// The agent thinks that a glance is enough.
+    pub skim: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct GuideRemark {
+    pub kind: RemarkKind,
+    pub text: String,
+    /// Where it is, for `FollowLink`, and how that was written.
+    pub place: u32,
+    pub address: String,
+    pub block: Option<u32>,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemarkKind {
+    Problem,
+    Question,
+    Note,
+}
+
+/// How far the reader is with a block; the last one is what is in none.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockItem {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+    /// Changed lines and files that aren't read.
+    pub left: u32,
+    pub unread: u32,
+    /// It has other lines than when the guide was written.
+    pub is_other: bool,
 }
 
 /// The page of the merge request.
@@ -129,6 +194,8 @@ pub struct ThreadItem {
     pub at: LineItem,
     /// Its own line isn't there any more: this is the closest one.
     pub has_moved: bool,
+    /// It isn't a thread: the agent remarked it in the guide.
+    pub remark: Option<RemarkKind>,
     /// It is about the whole file.
     pub is_of_file: bool,
     /// On the page: the path of the file it is about, if it is about one.
@@ -206,11 +273,20 @@ pub enum RevealTarget {
     Top,
     Change { change: u32 },
     Place { line: u32, shift: f32 },
+    /// `length` 0: the line itself, nothing in it, or all lines before `to`.
+    Line { at: LineItem, start: u32, length: u32, to: u32 },
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteKind {
     Files,
+    /// Lines that have some words.
+    Text,
+    /// Places of the name `Snapshot::sought`.
+    Definitions,
+    Uses,
+    /// It isn't defined in these files: where it is used.
+    NotDefined,
     Points,
     Requests,
 }
@@ -256,6 +332,12 @@ pub struct PaletteState {
     pub query: String,
     /// `Core::palette_rows` has changed when this has.
     pub version: u64,
+    /// Only the files that changed are looked at.
+    pub only_changed: bool,
+    /// The answer isn't here yet.
+    pub is_seeking: bool,
+    /// There are other lines than these.
+    pub more: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
@@ -269,6 +351,24 @@ pub struct PaletteItem {
     pub changed: bool,
     pub request: Option<RequestItem>,
     pub why: Option<RequestWhy>,
+    /// A line of the file `name`.
+    pub hit: Option<HitItem>,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct HitItem {
+    pub at: LineItem,
+    /// The line, without its indent.
+    pub text: String,
+    /// What was found in it.
+    pub marks: Vec<MarkItem>,
+}
+
+/// UTF-16 units.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkItem {
+    pub start: u32,
+    pub length: u32,
 }
 
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
@@ -292,6 +392,13 @@ pub enum ToastKind {
     NotApproved,
     /// GitLab didn't do what was asked of it.
     NotDone { trouble: CommentTrouble },
+    NotDefined { name: String },
+    NotUsed { name: String },
+    /// The guide is another one now; there is one now, without its page; it
+    /// was taken away.
+    Guided,
+    Guide,
+    Unguided,
 }
 
 /// Who agreed to the merge request.
@@ -330,6 +437,14 @@ pub struct Snapshot {
     pub added: u32,
     pub removed: u32,
     pub open: Option<OpenItem>,
+    /// There is a guide; `Core::guide` has changed when this has.
+    pub guided: bool,
+    pub guide_version: u64,
+    /// Its page is on the screen.
+    pub guiding: bool,
+    /// The list goes by its blocks.
+    pub by_blocks: bool,
+    pub blocks: Vec<BlockItem>,
     /// The page of the merge request, if it is on the screen instead.
     pub talk: Option<TalkItem>,
     /// Scroll to `reveal` when this changes.
@@ -337,6 +452,10 @@ pub struct Snapshot {
     pub reveal: RevealTarget,
     pub fold: bool,
     pub palette: Option<PaletteState>,
+    /// The name that was followed the last time.
+    pub sought: String,
+    pub can_go_back: bool,
+    pub can_go_on: bool,
     /// The merge request the folder was made for.
     pub request: Option<RequestItem>,
     /// `None`: it isn't known, or this GitLab doesn't have it.
@@ -432,6 +551,7 @@ impl ThreadItem {
             id: t.id.clone(),
             at: LineItem { old: t.old, line: t.line },
             has_moved: t.moved,
+            remark: t.remark.map(Into::into),
             is_of_file: t.of_file,
             file: t.file.clone(),
             can_resolve: t.can_resolve,
@@ -440,6 +560,34 @@ impl ThreadItem {
             is_unfolded: t.is_unfolded,
             has_draft: t.has_draft,
             notes: t.notes.iter().map(note).collect(),
+        }
+    }
+}
+
+impl From<GuideKind> for RemarkKind {
+    fn from(k: GuideKind) -> RemarkKind {
+        match k {
+            GuideKind::Problem => RemarkKind::Problem,
+            GuideKind::Question => RemarkKind::Question,
+            GuideKind::Note => RemarkKind::Note,
+        }
+    }
+}
+
+impl From<&app::Guided> for GuideItem {
+    fn from(g: &app::Guided) -> GuideItem {
+        let remarks = g.guide.remarks.iter().enumerate().filter(|(i, _)| !g.is_dismissed(*i)).map(|(_, r)| GuideRemark {
+            kind: r.kind.into(),
+            text: r.text.clone(),
+            place: r.place,
+            address: g.guide.places[r.place as usize].address.to_string(),
+            block: r.block,
+        });
+        GuideItem {
+            title: g.guide.title.clone(),
+            intro: g.guide.intro.clone(),
+            blocks: g.guide.blocks.iter().map(|b| GuideBlock { title: b.title.clone(), text: b.text.clone(), skim: b.skim }).collect(),
+            remarks: remarks.collect(),
         }
     }
 }
@@ -457,7 +605,7 @@ impl From<&app::PointRow> for PaletteItem {
             app::PointKind::Tag => PointKind::Tag,
             app::PointKind::Rev => PointKind::Rev,
         };
-        PaletteItem { kind: Some(kind), name: r.name.clone(), detail: r.detail.clone(), time: r.time, count: r.count, changed: false, request: None, why: None }
+        PaletteItem { kind: Some(kind), name: r.name.clone(), detail: r.detail.clone(), time: r.time, count: r.count, changed: false, request: None, why: None, hit: None }
     }
 }
 
@@ -465,7 +613,18 @@ impl From<&app::PaletteRow> for PaletteItem {
     fn from(r: &app::PaletteRow) -> PaletteItem {
         match r {
             app::PaletteRow::Point(p) => p.into(),
-            app::PaletteRow::File { path, changed } => PaletteItem { kind: None, name: path.to_string(), detail: String::new(), time: 0, count: 0, changed: *changed, request: None, why: None },
+            app::PaletteRow::File { path, changed } => PaletteItem { kind: None, name: path.to_string(), detail: String::new(), time: 0, count: 0, changed: *changed, request: None, why: None, hit: None },
+            app::PaletteRow::Line { hit: h, changed } => PaletteItem {
+                kind: None,
+                name: h.path.to_string(),
+                detail: String::new(),
+                time: 0,
+                count: 0,
+                changed: *changed,
+                request: None,
+                why: None,
+                hit: Some(HitItem { at: LineItem { old: h.old, line: h.line }, text: h.text.to_string(), marks: h.marks.iter().map(|m| MarkItem { start: m.0, length: m.1 }).collect() }),
+            },
             app::PaletteRow::Request(r) => PaletteItem {
                 kind: None,
                 name: r.request.title.clone(),
@@ -479,6 +638,7 @@ impl From<&app::PaletteRow> for PaletteItem {
                     app::Why::Here => RequestWhy::Here,
                     app::Why::Mine => RequestWhy::Mine,
                 }),
+                hit: None,
             },
         }
     }
@@ -502,7 +662,7 @@ fn trouble(e: &ListError) -> Trouble {
 }
 
 impl Snapshot {
-    pub(crate) fn new(v: &ViewModel, rows_version: u64, palette_version: u64, document: Option<Arc<Document>>) -> Snapshot {
+    pub(crate) fn new(v: &ViewModel, rows_version: u64, palette_version: u64, guide_version: u64, document: Option<Arc<Document>>) -> Snapshot {
         let (stage, failed) = match &v.phase {
             app::Phase::Empty => (Stage::Empty, None),
             app::Phase::Opening => (Stage::Opening, None),
@@ -547,13 +707,16 @@ impl Snapshot {
                 status: o.status.map(status),
                 document_id: document.as_ref().map_or(0, |d| d.0.id),
                 current: o.current,
-                changes: document.as_ref().map_or(0, |d| d.0.hunks.len() as u32),
+                part: o.part,
+                changes: o.count,
+                nth: o.nth,
+                aside: o.aside.iter().map(|a| AsideItem { change: a.0, block: a.1 }).collect(),
                 old: o.old.iter().copied().collect(),
                 gaps: o.gaps.iter().copied().collect(),
                 closed: o.closed.iter().copied().collect(),
                 wraps: o.wraps,
-                added: document.as_ref().map_or(0, |d| d.0.facts.added),
-                removed: document.as_ref().map_or(0, |d| d.0.facts.removed),
+                added: o.size.map_or_else(|| document.as_ref().map_or(0, |d| d.0.facts.added), |s| s.0),
+                removed: o.size.map_or_else(|| document.as_ref().map_or(0, |d| d.0.facts.removed), |s| s.1),
                 document,
                 read: o.read,
                 folder_read: o.folder_read,
@@ -564,6 +727,11 @@ impl Snapshot {
                 comment: o.comment.as_ref().map(Into::into),
                 threads: o.threads.iter().map(|t| ThreadItem::new(t, v.user.as_deref())).collect(),
             }),
+            guided: v.guided.is_some(),
+            guide_version,
+            guiding: v.guiding,
+            by_blocks: v.by_blocks,
+            blocks: v.blocks.iter().map(|b| BlockItem { files: b.files, added: b.added, removed: b.removed, left: b.left, unread: b.unread, is_other: b.is_other }).collect(),
             talk: v.talk.as_ref().map(|t| TalkItem {
                 title: t.about.title.clone(),
                 author: t.about.author.clone(),
@@ -581,9 +749,29 @@ impl Snapshot {
                 app::Target::Top => RevealTarget::Top,
                 app::Target::Change(change) => RevealTarget::Change { change },
                 app::Target::Place { line, shift } => RevealTarget::Place { line, shift },
+                app::Target::Line { old, line, start, len, to } => RevealTarget::Line { at: LineItem { old, line }, start, length: len, to },
             },
             fold: v.fold,
-            palette: v.palette.as_ref().map(|p| PaletteState { kind: match p.kind { app::PaletteKind::Files => PaletteKind::Files, app::PaletteKind::Points => PaletteKind::Points, app::PaletteKind::Requests => PaletteKind::Requests }, from: p.from.as_ref().map(Into::into), query: p.query.clone(), version: palette_version }),
+            palette: v.palette.as_ref().map(|p| PaletteState {
+                kind: match (p.kind, p.sought) {
+                    (app::PaletteKind::Files, _) => PaletteKind::Files,
+                    (app::PaletteKind::Text, _) => PaletteKind::Text,
+                    (app::PaletteKind::Places, app::Sought::Definitions) => PaletteKind::Definitions,
+                    (app::PaletteKind::Places, app::Sought::Uses) => PaletteKind::Uses,
+                    (app::PaletteKind::Places, app::Sought::NotDefined) => PaletteKind::NotDefined,
+                    (app::PaletteKind::Points, _) => PaletteKind::Points,
+                    (app::PaletteKind::Requests, _) => PaletteKind::Requests,
+                },
+                from: p.from.as_ref().map(Into::into),
+                query: p.query.clone(),
+                version: palette_version,
+                only_changed: p.only_changed,
+                is_seeking: p.is_seeking,
+                more: p.more,
+            }),
+            sought: v.sought.clone(),
+            can_go_back: v.can_go_back,
+            can_go_on: v.can_go_on,
             request: v.request.as_ref().map(Into::into),
             approval: v.approval.as_ref().map(|a| ApprovalItem { is_mine: a.is_mine, can_approve: a.can_approve, is_busy: v.is_approving, others: a.others.clone() }),
             getting: v.getting.as_deref().map(Into::into),
@@ -608,6 +796,11 @@ impl Snapshot {
                 app::Toast::NotSent => ToastKind::NotSent,
                 app::Toast::Approved => ToastKind::Approved,
                 app::Toast::NotApproved => ToastKind::NotApproved,
+                app::Toast::NotDefined => ToastKind::NotDefined { name: v.sought.clone() },
+                app::Toast::NotUsed => ToastKind::NotUsed { name: v.sought.clone() },
+                app::Toast::Guided => ToastKind::Guided,
+                app::Toast::Guide => ToastKind::Guide,
+                app::Toast::Unguided => ToastKind::Unguided,
                 app::Toast::NotDone => ToastKind::NotDone { trouble: v.undone.as_ref().map_or(CommentTrouble::NoRequest, Into::into) },
                 app::Toast::NoThreads => ToastKind::NoThreads { trouble: v.missing.as_ref().map_or(CommentTrouble::NoRequest, Into::into) },
             }),

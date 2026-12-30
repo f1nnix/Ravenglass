@@ -14,6 +14,8 @@ final class CodeView: NSView, PageEvents, Styled {
         var old: Set<Int> = [], gaps: Set<Int> = []
         /// Folded blocks, by their first lines.
         var closed: Set<Int> = []
+        /// Changes that are folded because another block has them: which one.
+        var aside: [Int: Int] = [:]
         /// Long lines are broken; if not, the text goes sideways.
         var wraps = true
         var current: Int?
@@ -37,11 +39,18 @@ final class CodeView: NSView, PageEvents, Styled {
         var line: Int, start: Int, length: Int
     }
 
+    /// A name, or a path that is written in the text.
+    struct Link: Equatable {
+        var at: LineItem, units: Range<Int>
+    }
+
     let scroll = PinnedScroll()
     var send: (Input) -> Void = { _ in }
     var onKey: (NSEvent) -> Bool = { _ in false }
-    /// For the line that was clicked, if it can be commented on.
-    var makeMenu: (LineItem?) -> NSMenu? = { _ in nil }
+    /// For the line that was clicked, if it can be commented on, and the name
+    /// there, if there is one: it is followed to its definition, or to where
+    /// it is used.
+    var makeMenu: (LineItem?, ((_ uses: Bool) -> Void)?) -> NSMenu? = { _, _ in nil }
     var onComment: (LineItem) -> Void = { _ in }
     var onReply: (String) -> Void = { _ in }
     var onEdit: (String, UInt64) -> Void = { _, _ in }
@@ -52,6 +61,8 @@ final class CodeView: NSView, PageEvents, Styled {
     private var fits: [String: ThreadBox.Fit] = [:]
     /// The page of the merge request's project.
     var project: URL?
+    /// What a block of the guide is called; `nil`: what is in none.
+    var titles: [String] = []
     /// The thread that was just clicked: its line is the one that stays.
     private var holdThread: String?
 
@@ -78,6 +89,9 @@ final class CodeView: NSView, PageEvents, Styled {
     /// whether the pointer is at the plus itself.
     private var hoverLine: LineItem?
     private var isAtPlus = false
+    /// What a click would follow: the name under the pointer while ⌘ is held.
+    private(set) var link: Link? { didSet { if link != oldValue { drawMarks() } } }
+    private var isFollowing = false, wasHeld = false
 
     private(set) var selection: (from: Place, to: Place)?
     private var unit: SelectUnit = .character
@@ -165,7 +179,7 @@ final class CodeView: NSView, PageEvents, Styled {
         }
         if next.id != doc.id {
             update(next, new, layout)
-        } else if new.fold != state.fold || new.old != state.old || new.gaps != state.gaps || new.closed != state.closed || new.wraps != state.wraps {
+        } else if new.fold != state.fold || new.old != state.old || new.gaps != state.gaps || new.closed != state.closed || new.aside != state.aside || new.wraps != state.wraps {
             turn(new, layout)
         } else {
             state = new
@@ -175,6 +189,7 @@ final class CodeView: NSView, PageEvents, Styled {
         if let reveal {
             go(reveal, soft: true)
             if case let .change(c) = reveal { goAside(Int(c)) }
+            if case let .line(at, start, length, to) = reveal { choose(at, Int(start), Int(length), to: Int(to), soft: true) }
         }
     }
 
@@ -187,7 +202,7 @@ final class CodeView: NSView, PageEvents, Styled {
         }
         (rows, bands) = ([:], [:])
         (doc, self.path, state, selection, place, hover, hoverChange, hoverBlock, hoverLine) = (next, path, new, nil, nil, nil, nil, nil, nil)
-        (matches, match) = ([], nil)
+        (matches, match, link) = ([], nil, nil)
         shapes = Shapes()
         for t in threads.values { t.removeFromSuperview() }
         (threads, holdThread) = ([:], nil)
@@ -196,6 +211,7 @@ final class CodeView: NSView, PageEvents, Styled {
         column = next.map(make)
         scroll.place(height: height, offset: 0, aside: 0)
         go(target, soft: false)
+        if case let .line(at, start, length, to) = target { choose(at, Int(start), Int(length), to: Int(to), soft: false) }
         tile()
         if ghost.sublayers != nil, window != nil {
             Motion.still {
@@ -211,7 +227,7 @@ final class CodeView: NSView, PageEvents, Styled {
     private func make(_ doc: Doc) -> Layout {
         laidWidth = bounds.width
         defer { onFit() }
-        return Layout(doc: doc, width: state.wraps ? cells : .max, fold: state.fold, old: state.old, open: state.gaps, closed: state.closed, boxes: rooms, shapes: shapes)
+        return Layout(doc: doc, width: state.wraps ? cells : .max, fold: state.fold, old: state.old, open: state.gaps, closed: state.closed, aside: state.aside, boxes: rooms, shapes: shapes)
     }
 
     private var height: CGFloat { CGFloat(column?.rows ?? 0) * row }
@@ -230,7 +246,7 @@ final class CodeView: NSView, PageEvents, Styled {
             case .gap, .box: nil
             }
         }
-        (selection, matches, match) = (nil, [], nil)
+        (selection, matches, match, link) = (nil, [], nil, nil)
         change(to: layout, pin(old, layout, rekey), rekey)
     }
 
@@ -250,6 +266,17 @@ final class CodeView: NSView, PageEvents, Styled {
                 self.place = nil
             } else {
                 change(to: layout, pin(old, layout))
+            }
+            return
+        }
+        if was.aside != new.aside {
+            // Unfolded where they are; or another block is read in this file.
+            let opened = was.aside.keys.filter { new.aside[$0] == nil }.min(), first = opened.flatMap { c in old.aways.first { $0.value.changes.contains(c) } }
+            if was.fold == new.fold, new.aside.count < was.aside.count, let first, let a = old.top(of: RowKey(kind: .gap, line: Int32(old.key(away: first.key)))),
+               let b = first.value.lines.isEmpty ? layout.extent(of: first.key)?.lowerBound : layout.top(of: RowKey(kind: .new, line: Int32(first.value.lines.lowerBound))) {
+                change(to: layout, (a, b))
+            } else {
+                fold(to: layout, pin(old, layout), whole: false)
             }
             return
         }
@@ -439,6 +466,12 @@ final class CodeView: NSView, PageEvents, Styled {
             let margin = min(2 * row, scroll.view / 8)
             if soft, a >= now + margin, b <= now + scroll.view - margin { return }
             to = b - a > 0.7 * scroll.view ? a - 3 * row : a - (0.25 * scroll.view).rounded()
+        case let .line(at, _, _, _):
+            guard let top = layout.top(of: RowKey(kind: at.old ? .old : .new, line: Int32(at.line))) else { return }
+            let y = CGFloat(top) * row, now = scroll.settled
+            // What is seen already isn't moved.
+            if soft, y >= now + 2 * row, y <= now + scroll.view - 4 * row { return }
+            to = y - (scroll.view * 0.35).rounded()
         }
         place = nil
         // Another file: folded code that fits is seen from its first line.
@@ -460,13 +493,32 @@ final class CodeView: NSView, PageEvents, Styled {
         scroll.glide(aside: word.map { $0.upperBound > textWidth ? $0.lowerBound - textWidth / 4 : 0 } ?? 0)
     }
 
+    /// The place somebody went to, selected so that the eye finds it; whole
+    /// lines are moved to the side if it can't be seen there.
+    private func choose(_ at: LineItem, _ start: Int, _ length: Int, to end: Int, soft: Bool) {
+        let line = Int(at.line)
+        if length == 0, end > line {
+            // Whole lines, all of them.
+            unit = .line
+            selection = (Place(old: at.old, line: line, unit: 0), Place(old: at.old, line: end - 1, unit: 0))
+            return drawMarks()
+        }
+        unit = .character
+        selection = length > 0 ? (Place(old: at.old, line: line, unit: start), Place(old: at.old, line: line, unit: start + length)) : nil
+        if !state.wraps, let x = extent(line, start, start + length, old: at.old), x.lowerBound < scroll.settledAside || x.upperBound > scroll.settledAside + textWidth {
+            let to = x.upperBound > textWidth ? x.lowerBound - textWidth / 4 : 0
+            if soft { scroll.glide(aside: to) } else { scroll.place(height: height, offset: scroll.offset, aside: to) }
+        }
+        drawMarks()
+    }
+
     /// The width in which the text is seen.
     private var textWidth: CGFloat { bounds.width - textLeft - 18 }
 
     /// From where to where these units are in a whole line.
-    private func extent(_ line: Int, _ a: Int, _ b: Int) -> ClosedRange<CGFloat>? {
-        guard let doc, line < doc.new.count else { return nil }
-        let shape = shapes.of(doc.new, false, line, .max), n = shape.units.count
+    private func extent(_ line: Int, _ a: Int, _ b: Int, old: Bool = false) -> ClosedRange<CGFloat>? {
+        guard let side = old ? doc?.old : doc?.new, line < side.count else { return nil }
+        let shape = shapes.of(side, old, line, .max), n = shape.units.count
         let from = CGFloat(shape.cell(min(a, n))) * painter.cell
         return from...max(from, CGFloat(shape.cell(min(b, n))) * painter.cell)
     }
@@ -518,7 +570,7 @@ final class CodeView: NSView, PageEvents, Styled {
     private func scrolled() {
         tile()
         if !scroll.isGliding { tell(now: false) }
-        if hover != nil || hoverChange != nil || hoverBlock != nil || hoverLine != nil { moved(at: pointer) }
+        if hover != nil || hoverChange != nil || hoverBlock != nil || hoverLine != nil || link != nil { moved(at: pointer) }
     }
 
     /// Says where the reader is, not more often than the eye would notice.
@@ -633,7 +685,7 @@ final class CodeView: NSView, PageEvents, Styled {
         let look = Look.now, line = Int(l.key.line)
         if l.key.kind == .gap {
             guard let lines = layout.gaps[line] else { return }
-            paintGap(ctx, doc, lines, last: line == doc.changes.count, isHot: hover == l.key, look)
+            paintGap(ctx, doc, lines, layout.away(gap: line), last: line == doc.changes.count || lines.upperBound == doc.new.count, isHot: hover == l.key, look)
             return
         }
         let isOld = l.key.kind == .old, side = isOld ? doc.old : doc.new
@@ -697,8 +749,8 @@ final class CodeView: NSView, PageEvents, Styled {
     /// `12 lines, 2 changes`: what is in a folded block.
     private func countWords(_ head: Int) -> String {
         guard let lines = column?.shut[head] else { return "" }
-        let n = changes(in: lines), t = threads(in: lines)
-        return [count("%lld lines", lines.count), n > 0 ? count("%lld changes", n) : nil, t > 0 ? count("%lld threads", t) : nil].compactMap { $0 }.joined(separator: ", ")
+        let n = changes(in: lines)
+        return ([count("%lld lines", lines.count), n > 0 ? count("%lld changes", n) : nil].compactMap { $0 } + notes(in: lines)).joined(separator: ", ")
     }
 
     private func changes(in lines: Range<Int>) -> Int {
@@ -714,14 +766,20 @@ final class CodeView: NSView, PageEvents, Styled {
         return CGRect(x: min(end + 8, bounds.width - width - 12), y: 2, width: width, height: row - 4)
     }
 
-    private func paintGap(_ ctx: CGContext, _ doc: Doc, _ lines: Range<Int>, last: Bool, isHot: Bool, _ look: Look) {
+    private func paintGap(_ ctx: CGContext, _ doc: Doc, _ lines: Range<Int>, _ away: Layout.Away?, last: Bool, isHot: Bool, _ look: Look) {
         let h = row + 8, y = (2 * row - h) / 2
         ctx.setFillColor(isHot ? look.rowHover : look.fill)
         ctx.addPath(CGPath(roundedRect: CGRect(x: textLeft - 10, y: y, width: bounds.width - textLeft - 8, height: h), cornerWidth: Island.Radius.row, cornerHeight: Island.Radius.row, transform: nil))
         ctx.fillPath()
         ctx.saveGState()
         ctx.translateBy(x: 0, y: y)
-        let t = threads(in: lines), said = [count("%lld unchanged lines", lines.count), t > 0 ? count("%lld threads", t) : nil].compactMap { $0 }.joined(separator: ", ")
+        let said = ([away.map(awayWords) ?? count("%lld unchanged lines", lines.count)] + notes(in: lines)).joined(separator: ", ")
+        if away != nil {
+            // Something changed there, as at the lines that are seen.
+            ctx.setFillColor(look.modified.bar.copy(alpha: 0.4)!)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: bar.minX, y: 1.5, width: bar.width, height: h - 3), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+            ctx.fillPath()
+        }
         let w = CodePainter.words(ctx, said, font: Island.Text.small.font, colour: look.dim, x: textLeft, height: h)
         // Where the lines after it are.
         if !last, let scope = doc.core.scope(line: UInt32(lines.upperBound)), Int(scope) < lines.upperBound {
@@ -732,6 +790,14 @@ final class CodeView: NSView, PageEvents, Styled {
     }
 
     // ----- the side: what changed ------------------------------------------------------
+
+    /// `28 changed lines in “The palette”`
+    private func awayWords(_ a: Layout.Away) -> String {
+        guard let doc else { return "" }
+        let n = a.changes.reduce(0) { $0 + doc.changes[$1].old.count + doc.changes[$1].new.count }, blocks = Set(a.changes.compactMap { state.aside[$0] })
+        guard blocks.count == 1, let b = blocks.first else { return count("%lld changed lines in other blocks", n) }
+        return b < titles.count ? count("%lld changed lines in “%@”", n, titles[b]) : count("%lld changed lines that aren’t in the guide", n)
+    }
 
     /// Lines of a change that stand together; a cut has the kind of a gap.
     struct BandKey: Hashable {
@@ -870,8 +936,8 @@ final class CodeView: NSView, PageEvents, Styled {
 
     private func fit(_ t: ThreadItem) -> ThreadBox.Fit {
         let isAnswered = state.comment?.reply == t.id
-        if let f = fits[t.id], f.item == t, f.isAnswered == isAnswered, f.width == boxWidth, CACurrentMediaTime() - f.time < 60 { return f }
-        let f = ThreadBox.fit(t, isAnswered: isAnswered, width: boxWidth, project: project)
+        if let f = fits[t.id], f.item == t, f.isAnswered == isAnswered, f.takesComments == state.takesComments, f.width == boxWidth, CACurrentMediaTime() - f.time < 60 { return f }
+        let f = ThreadBox.fit(t, isAnswered: isAnswered, width: boxWidth, project: project, takesComments: state.takesComments)
         fits[t.id] = f
         return f
     }
@@ -908,6 +974,12 @@ final class CodeView: NSView, PageEvents, Styled {
         v.onReply = { [weak self] in self?.hold(id) { $0.onReply(id) } }
         v.onResolve = { [weak self] resolved in self?.hold(id) { $0.send(.resolve(thread: id, resolved: resolved)) } }
         v.onEdit = { [weak self] note in self?.hold(id) { $0.onEdit(id, note) } }
+        v.onPlace = { [weak self] in
+            self?.flush()
+            self?.send(.followLink(place: $0))
+        }
+        v.onDismiss = { [weak self] in self?.hold(id) { $0.send(.dismiss(remark: id)) } }
+        v.onDiscuss = { [weak self] in self?.hold(id) { $0.send(.discuss(remark: id)) } }
         v.onKey = { [weak self] in self?.keyDown(with: $0) }
         threads[id] = v
         scroll.page.addSubview(v, positioned: .below, relativeTo: box)
@@ -941,13 +1013,16 @@ final class CodeView: NSView, PageEvents, Styled {
         if box.hasFocus { seeBox() }
     }
 
-    /// Threads that aren't resolved, on lines that are folded.
-    private func threads(in lines: Range<Int>) -> Int {
-        guard let doc else { return 0 }
-        return state.threads.count { t in
+    /// Threads that aren't resolved and remarks of the guide, on lines that
+    /// are folded.
+    private func notes(in lines: Range<Int>) -> [String] {
+        guard let doc, !state.threads.isEmpty else { return [] }
+        let own = state.threads.filter { t in
             let line = Int(t.at.line)
             return !t.isResolved && lines.contains(t.at.old ? doc.changes.first { $0.old.contains(line) }?.new.lowerBound ?? -1 : line)
         }
+        let remarks = own.count { $0.remark != nil }, threads = own.count - remarks
+        return [threads > 0 ? count("%lld threads", threads) : nil, remarks > 0 ? count("%lld remarks", remarks) : nil].compactMap { $0 }
     }
 
     /// All of it comes on the screen, by the shortest way.
@@ -1083,12 +1158,15 @@ final class CodeView: NSView, PageEvents, Styled {
         window?.makeFirstResponder(self)
         if let (layout, r) = item(at: p), r >= 0, r < layout.rows {
             let i = layout.items[layout.index(atRow: r)]
-            if i.kind == .gap { send(.openGap(change: UInt32(i.line))); return }
+            if i.kind == .gap { send(layout.opening(Int(i.line))); return }
             if i.kind == .box { return }
         }
         if let at = plus(at: p) { onComment(at); return }
         if let c = change(atSide: p) { send(.toggleOld(change: UInt32(c))); return }
         if let b = block(at: p) { send(.toggleBlock(line: UInt32(b), sight: sight)); return }
+        // Followed when it is let go, as a link is.
+        isFollowing = e.modifierFlags.contains(.command)
+        if isFollowing { link = link(at: p); return }
         guard let at = place(at: p) else { return }
         unit = e.clickCount >= 3 ? .line : e.clickCount == 2 ? .word : .character
         selection = e.modifierFlags.contains(.shift) && selection != nil ? (selection!.from, at) : (at, at)
@@ -1096,7 +1174,7 @@ final class CodeView: NSView, PageEvents, Styled {
     }
 
     func dragged(_ e: NSEvent, at p: NSPoint) {
-        guard selection != nil else { return }
+        guard selection != nil, !isFollowing else { return }
         if let at = place(at: p) { selection?.to = at }
         drawMarks()
         // Past the edge: on and on, the faster the farther.
@@ -1122,6 +1200,92 @@ final class CodeView: NSView, PageEvents, Styled {
     func up(_ e: NSEvent, at p: NSPoint) {
         drag?.invalidate()
         drag = nil
+        guard isFollowing else {
+            // A word was chosen: maybe to follow it by its key.
+            if unit == .word, hasName { send(.warm) }
+            return
+        }
+        isFollowing = false
+        if let link, link == self.link(at: p) { follow(link) }
+        link = nil
+    }
+
+    // ----- where a name leads ------------------------------------------------------------------
+
+    /// ⌘ went down or up, with the pointer where it is.
+    func heldKeysChanged() {
+        let isHeld = Script.keys.contains(.command)
+        // By the time of the click everything is read already.
+        if isHeld, !wasHeld, doc != nil { send(.warm) }
+        wasHeld = isHeld
+        moved(at: pointer)
+    }
+
+    /// What can be followed at a place: a name, or the path of a file. What
+    /// it leads to is the core's to find.
+    private func link(at p: NSPoint) -> Link? {
+        guard p.x > textLeft - 1, let (layout, r) = item(at: p), r >= 0, r < layout.rows, layout.items[layout.index(atRow: r)].kind.isLine, let at = place(at: p), let doc else { return nil }
+        let side = at.old ? doc.old : doc.new, shape = shapes.of(side, at.old, at.line, layout.width), units = shape.units
+        // Not past the end of the line. The place is between two letters,
+        // and the pointer is at one of them.
+        let part = r - Int(layout.items[layout.index(atRow: r)].top), x = Double((p.x - lineLeft) / painter.cell)
+        guard part >= 0, part < shape.breaks.count, let unit = [at.unit - 1, at.unit].first(where: { u in
+            shape.units(ofRow: part).contains(u) && Double(shape.x(u, inRow: part)) <= x && x < Double(shape.x(u, inRow: part) + max(1, shape.cell(u + 1) - shape.cell(u)))
+        }) else { return nil }
+        let token = Self.token(side, at.line, unit)
+        let line = LineItem(old: at.old, line: UInt32(at.line))
+        // In a string, a comment, or a text that has no colours.
+        if token == nil || token == Self.string || token == Self.comment, let path = Self.path(units, unit) { return Link(at: line, units: path) }
+        let word = Self.word(units, unit)
+        guard token != Self.keyword, token != Self.number, Self.isName(units[word.lowerBound]) else { return nil }
+        return Link(at: line, units: word)
+    }
+
+    /// The core's `TokenKind`.
+    private static let keyword = 0, string = 1, comment = 2, number = 3
+
+    private static func token(_ side: Side, _ line: Int, _ unit: Int) -> Int? {
+        var token: Int?
+        side.colours.each(line) { start, length, kind in if (start..<start + length).contains(unit) { token = kind } }
+        return token
+    }
+
+    private static func isName(_ u: UInt16) -> Bool { u == 95 || u == 36 || Unicode.Scalar(u).map { CharacterSet.letters.contains($0) } ?? true }
+
+    /// `docs/a.md`: with a folder, or it may be anything.
+    private static func path(_ units: [UInt16], _ at: Int) -> Range<Int>? {
+        let isIn = { (u: UInt16) in u == 95 || (43...57).contains(u) && u != 44 || u == 64 || Unicode.Scalar(u).map { CharacterSet.alphanumerics.contains($0) } ?? true }
+        guard isIn(units[at]) else { return nil }
+        var a = at, b = at + 1
+        while a > 0, isIn(units[a - 1]) { a -= 1 }
+        while b < units.count, isIn(units[b]) { b += 1 }
+        while b > a + 1, units[b - 1] == 46 { b -= 1 }
+        let path = units[a..<b]
+        return path.contains(47) && path.contains { isName($0) } && !path.starts(with: [47, 47]) && at < b ? a..<b : nil
+    }
+
+    private func follow(_ l: Link, uses: Bool = false) {
+        flush()
+        send(.define(old: l.at.old, line: l.at.line, unit: UInt32(l.units.lowerBound), uses: uses))
+    }
+
+    /// The name that is selected, or found: for the keyboard, and the menu.
+    private var named: Link? {
+        if let s = selected, s.from.0 == s.to.0, let layout = column, let doc {
+            let i = layout.items[s.from.0], side = i.kind == .old ? doc.old : doc.new, units = Array(side.string(Int(i.line)).utf16)
+            guard s.from.1 < units.count, Self.isName(units[s.from.1]), Self.token(side, Int(i.line), s.from.1) != Self.keyword else { return nil }
+            let word = Self.word(units, s.from.1)
+            return word.lowerBound <= s.from.1 && s.to.1 <= word.upperBound ? Link(at: LineItem(old: i.kind == .old, line: UInt32(i.line)), units: word) : nil
+        }
+        return match.map { Link(at: LineItem(old: false, line: UInt32(matches[$0].line)), units: matches[$0].start..<matches[$0].start + matches[$0].length) }
+    }
+    var hasName: Bool { named != nil }
+    func followName(uses: Bool) { named.map { follow($0, uses: uses) } }
+
+    /// For the script: what is underlined.
+    var linkText: String {
+        guard let l = link, let doc else { return "" }
+        return String(decoding: Array((l.at.old ? doc.old : doc.new).string(Int(l.at.line)).utf16)[l.units], as: UTF16.self)
     }
 
     /// The change whose bar is under the pointer, if it has old code to show.
@@ -1163,7 +1327,10 @@ final class CodeView: NSView, PageEvents, Styled {
         if let p, let (layout, r) = item(at: p) {
             if r >= 0, r < layout.rows, layout.items[layout.index(atRow: r)].kind == .gap { key = RowKey(kind: .gap, line: layout.items[layout.index(atRow: r)].line) }
             side = change(atSide: p)
-            (key != nil || side != nil || block != nil || atPlus ? NSCursor.pointingHand : p.x > textLeft - 1 ? .iBeam : .arrow).set()
+            if Script.keys.contains(.command), side == nil, block == nil, !atPlus { link = self.link(at: p) } else if !isFollowing { link = nil }
+            (link != nil || key != nil || side != nil || block != nil || atPlus ? NSCursor.pointingHand : p.x > textLeft - 1 ? .iBeam : .arrow).set()
+        } else if !isFollowing {
+            link = nil
         }
         if key != hover {
             let was = hover
@@ -1193,7 +1360,7 @@ final class CodeView: NSView, PageEvents, Styled {
 
     func menu(at p: NSPoint) -> NSMenu? {
         window?.makeFirstResponder(self)
-        return makeMenu(commented(at: p))
+        return makeMenu(commented(at: p), link(at: p).map { l in { [weak self] in self?.follow(l, uses: $0) } })
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1211,6 +1378,16 @@ final class CodeView: NSView, PageEvents, Styled {
         unit = .character
         selection = (Place(old: a.kind == .old, line: Int(a.line), unit: 0), Place(old: b.kind == .old, line: Int(b.line), unit: (b.kind == .old ? doc.old : doc.new).string(Int(b.line)).utf16.count))
         drawMarks()
+    }
+
+    /// Which lines are selected, as an address in this file: `:12-40`.
+    var selectedLines: String? {
+        guard let s = selected, let layout = column, let doc else { return nil }
+        let first = layout.items[s.from.0], isOld = first.kind == .old
+        // It ends before the first letter of a line: that one isn't meant.
+        let end = s.to.1 == 0 && s.to.0 > s.from.0 ? s.to.0 - 1 : s.to.0
+        guard first.kind.isLine, let last = layout.items[s.from.0...end].last(where: { $0.kind == first.kind }), Int(last.line) < (isOld ? doc.old : doc.new).count else { return nil }
+        return ":\(isOld ? "old:" : "")\(first.line + 1)" + (last.line > first.line ? "-\(last.line + 1)" : "")
     }
 
     var selectedText: String? {
@@ -1233,12 +1410,13 @@ final class CodeView: NSView, PageEvents, Styled {
     private func drawMarks() {
         var rects: [(CGRect, CGColor, CGFloat)] = []
         let look = Look.now
-        if let layout = column, let doc, selection != nil || !matches.isEmpty {
+        if let layout = column, let doc, selection != nil || !matches.isEmpty || link != nil {
             let s = selected
             for (key, r) in visible(layout) where key.kind != .gap {
                 let isOld = key.kind == .old, line = Int(key.line), i = layout.index(atRow: r)
                 let found = isOld ? nil : matchesByLine[line], isIn = s.map { i >= $0.from.0 && i <= $0.to.0 } ?? false
-                guard isIn || found != nil else { continue }
+                let linked = link.flatMap { $0.at.old == isOld && Int($0.at.line) == line && key.kind != .box ? $0.units : nil }
+                guard isIn || found != nil || linked != nil else { continue }
                 let shape = shapes.of(isOld ? doc.old : doc.new, isOld, line, layout.width), part = Int(key.part), range = shape.units(ofRow: part)
                 let rect = { [self] (a: Int, b: Int, more: CGFloat) in
                     CGRect(x: lineLeft + CGFloat(shape.x(a, inRow: part)) * painter.cell, y: CGFloat(r) * row, width: CGFloat(shape.cell(b) - shape.cell(a)) * painter.cell + more, height: row)
@@ -1246,6 +1424,10 @@ final class CodeView: NSView, PageEvents, Styled {
                 for m in found ?? [] {
                     let a = max(matches[m].start, range.lowerBound), b = min(matches[m].start + matches[m].length, range.upperBound)
                     if a < b { rects.append((rect(a, b, 0).insetBy(dx: -1, dy: 1), m == match ? look.accent.copy(alpha: 0.45)! : look.highlight, 3)) }
+                }
+                if let linked {
+                    let a = max(linked.lowerBound, range.lowerBound), b = min(linked.upperBound, range.upperBound)
+                    if a < b { rects.append((CGRect(x: rect(a, b, 0).minX, y: CGFloat(r + 1) * row - 2, width: rect(a, b, 0).width, height: Island.Stroke.line), look.accent, 0)) }
                 }
                 if isIn, let s {
                     let a = max(i == s.from.0 ? s.from.1 : 0, range.lowerBound), end = i == s.to.0 ? s.to.1 : .max, b = min(end, range.upperBound)
@@ -1273,7 +1455,7 @@ final class CodeView: NSView, PageEvents, Styled {
         guard let layout = column, matches.indices.contains(i) else { return }
         match = i
         let line = matches[i].line
-        if let gap = layout.gap(with: line) { send(.openGap(change: UInt32(gap))); return }
+        if let gap = layout.gap(with: line) { send(layout.opening(gap)); return }
         if layout.block(with: line) != nil { send(.showLine(line: UInt32(line))); return }
         guard let top = layout.top(of: RowKey(kind: .new, line: Int32(line))) else { return }
         let y = CGFloat(top) * row, now = scroll.settled
@@ -1283,12 +1465,24 @@ final class CodeView: NSView, PageEvents, Styled {
         }
     }
 
+    /// What was found last stays selected when the strip for finding goes.
+    func chooseMatch() {
+        guard let i = match, matches.indices.contains(i) else { return }
+        let m = matches[i]
+        unit = .character
+        selection = (Place(old: false, line: m.line, unit: m.start), Place(old: false, line: m.line, unit: m.start + m.length))
+        if hasName { send(.warm) }
+    }
+
     override func accessibilityValue() -> Any? {
         guard let doc else { return nil }
         return String(decoding: doc.core.text(old: doc.isGone), as: UTF8.self)
     }
 
     // ----- for the self-check ------------------------------------------------------------------------------
+
+    /// What is said about changes that are folded because of the guide.
+    var foldedWords: [String] { column.map { c in c.aways.values.sorted { $0.lines.lowerBound < $1.lines.lowerBound }.map(awayWords) } ?? [] }
 
     /// Where the rows are on the screen, by what they are.
     var picture: [RowKey: CGFloat] {

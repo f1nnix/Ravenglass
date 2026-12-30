@@ -1,0 +1,129 @@
+# Files by their names, and if none is called so, what is in them.
+open $SHOP
+key return
+do goToFile: Go to a File…
+wait
+expect palette files
+expect scope all
+type disc
+wait
+expect lines Discount.swift, DiscountRule.swift
+shot search-files
+key tab
+wait
+expect scope changed
+expect lines DiscountRule.swift
+key tab
+wait
+type xyz
+wait
+expect says Nothing found
+key esc
+wait
+do goToFile:
+wait
+type taken off
+wait
+expect lines Order.swift:7
+key return
+wait
+expect path Sources/Orders/Order.swift
+expect selected Taken
+# In the text at once, with what was selected.
+click 510 196 2
+wait
+expect selected Discount
+do findText: Find in All Files…
+wait
+expect palette text
+expect query Discount
+expect lines DiscountRule.swift:4, Order.swift:8, Discount.swift:3, Discount.swift:4
+shot search-text
+press Changed files
+wait
+expect scope changed
+expect lines DiscountRule.swift:4, Order.swift:8
+press All files
+wait
+expect scope all
+type no such words
+wait
+expect says Nothing found
+key esc
+wait
+expect palette
+# The words of the last time, to type over.
+run seq -f 'row %g' 300 > rows.txt
+until changed 6
+click 700 700
+wait
+do findText:
+wait
+expect query no such words
+expect chosen no such words
+type row
+wait
+expect says There are more. A longer text finds fewer
+shot search-more
+key up
+key return
+wait
+expect selected row
+run rm rows.txt
+until changed 5
+wait
+# What was removed is found in the old code, and shown there.
+do findText:
+wait
+type Tax: what
+wait
+expect lines Tax.swift:3
+key return
+wait
+expect path Sources/Billing/Tax.swift
+expect selected Tax:
+# Folded lines open for what is found in them.
+do goBack:
+key f
+wait
+do findText:
+wait
+type func step9
+wait
+expect lines Invoice.swift:89, Order.swift:98
+key down
+key return
+wait
+expect path Sources/Orders/Order.swift
+expect fold true
+expect selected func
+shot search-folded
+# The choice of files is kept with the review.
+do goToFile:
+wait
+key tab
+wait
+expect scope changed
+key esc
+wait 800
+again
+expect stage review
+do goToFile:
+wait
+expect scope changed
+key esc
+light dark
+do findText:
+wait
+type discount
+wait
+shot search-dark
+theme pine
+shot search-pine
+press All files
+wait
+expect lines DiscountRule.swift:3, DiscountRule.swift:4, Invoice.swift:28, Order.swift:8, Discount.swift:3, Discount.swift:4
+key up
+key return
+until path Sources/Billing/Discount.swift
+shot unchanged-dark

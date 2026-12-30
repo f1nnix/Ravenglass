@@ -21,6 +21,9 @@ Open a repository and agree to what it proposes: everything since the branch lef
 - **Old code in place.** `O` opens what was there before, for one change.
 - **Blocks.** Thin lines show how deep the code is. `Z` folds the function you are in, `⇧Z` all of them; the count that is left says how many changes are inside.
 - **Long lines.** They are broken to fit the window. `W` leaves them whole in this file, as you may want to read a table in Markdown, a log or data: the text then goes sideways, and its numbers stay. The file remembers it.
+- **To the definition, and back.** Hold `⌘` and click a name: you are where it is defined, also when that file didn't change. Such a file is grey in the list and says so over the code. `⌘[` brings you back to the very place you left. A click on a definition leads to where it is used. If several places fit, you choose. There is no language server and no index, so nothing has to be set up or waited for; where the code alone doesn't say which one is meant, the likeliest is first.
+- **Search.** `⌘P` finds a file by some letters of its name, and if no file is called so, the lines that have these words. `⇧⌘F` goes to the lines at once. `⇥` switches between the files that changed and all of them.
+- **Guides.** A large change doesn't say where to begin. An agent can read it first and write you a guide: the change cut into blocks, in the order to read them, with a few words on each and links to the lines it speaks of. `Space` then goes through the change as the guide does, and a file that belongs to several blocks shows each part in its own. What the agent left out is in the last block, so a guide can't hide anything. `B` goes back to the list of files. See [below](#-a-guide-by-claude-code).
 - **It keeps up.** While the agent writes, the list and the file change by themselves, and the line you read stays where it is. A file that changes after you have read it has to be read again.
 - **What you have read is out of the way.** It leaves the list, and so does a folder with nothing else in it: what you see is what is left. `⇧R` brings it back.
 - **Folders.** A right click on a folder marks all that is in it as read: the tests, say, if you don't read them. `E` closes all folders of the list, and opens them again.
@@ -58,13 +61,43 @@ Open a repository and agree to what it proposes: everything since the branch lef
 | `A` | Show or hide the files that didn't change |
 | `E` | Close all folders of the list, or open them |
 | `D` | The discussion of a merge request |
+| `B`, `⇧B` | The list by the guide's blocks or by files; the page of the guide |
 | `C` | Comment on the line, or in the discussion on the whole merge request; `⌘↩` sends it, `⇧⌘↩` in an answer also resolves the thread, `Esc` puts it away |
 | `⌘R` | From what to what |
 | `⇧⌘M` | Open a merge request |
-| `⌘P` | A file or a command |
+| `⌘`-click | Where the name is defined; on a definition, where it is used |
+| `G`, `⇧G` | The same for the selected name: its definition, its uses |
+| `⌘[`, `⌘]` | Back to where you were, and on again |
+| `⌘P` | A file, a command or a text |
+| `⇧⌘F` | Find a text in the files |
 | `⌘F` | Find in the file |
 
 The keys work in any keyboard layout.
+
+## 🧭 A guide by Claude Code
+
+Ravenglass has a skill for Claude Code. When a large change is open, it offers to install it, once; the command is also in the menu Ravenglass, and there it can be removed again. Before anything is written, you see what and where: the skill in Claude Code's folder, and a link to the command `ravenglass`, which is in the app.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/guide-dark.png">
+    <img src="docs/guide.png" alt="A guide: the change cut into blocks on the left, what each is for on the right, with links to the code and remarks.">
+  </picture>
+</p>
+
+Then ask Claude Code, in the folder of the review: "Make me a guide to this change". Your usual skill for reviews works together with it: what it finds stands as remarks under the lines they are about. In a merge request you can make a comment of a remark; it goes into the box as if you had typed it, and nothing is sent before you press Send. While you read, ask about any place, and Claude shows it to you in Ravenglass.
+
+The command works without Claude Code too, for any agent or script:
+
+```sh
+ravenglass status                      # what is open, and where you are
+ravenglass changes                     # what changed, with addresses
+ravenglass show src/order.rs:40-52     # go there
+ravenglass guide set guide.md          # check a guide and show it
+ravenglass help                        # all the rest
+```
+
+It only shows and explains. It can't mark anything as read, comment or approve: that is yours. The app listens to programs of your own user on this Mac, not to the network. How a guide is written is in [docs/guides.md](docs/guides.md).
 
 ## 🦊 GitLab
 

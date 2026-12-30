@@ -1,0 +1,18 @@
+[package]
+name = "ravenglass-command"
+description = "The command `ravenglass`: asks the app about a review, shows places in it, gives it a guide"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ravenglass"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

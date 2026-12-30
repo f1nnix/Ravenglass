@@ -40,9 +40,18 @@ pub struct Review {
     /// Files that changed after they were read, or where somebody answered.
     #[serde(default)]
     pub again: Vec<String>,
-    /// The open file, or `TALK`.
+    /// What was read of files that have parts in several blocks of a guide:
+    /// the hashes of those parts.
+    #[serde(default)]
+    pub parts: BTreeMap<String, BTreeSet<u64>>,
+    /// The list goes by the files, though there is a guide.
+    #[serde(default)]
+    pub by_files: bool,
+    /// The open file, or `TALK`, or `GUIDE`, and which block's part of it.
     #[serde(default)]
     pub open: Option<String>,
+    #[serde(default)]
+    pub part: Option<u32>,
     #[serde(default)]
     pub places: BTreeMap<String, Place>,
     #[serde(default)]
@@ -55,13 +64,16 @@ pub struct Review {
     /// Files that were read are in the list too.
     #[serde(default)]
     pub show_read: bool,
+    /// What is looked for is looked for only in the files that changed.
+    #[serde(default)]
+    pub only_changed: bool,
     #[serde(default)]
     pub fold: bool,
 }
 
 impl Review {
     pub fn new(branch: Option<String>, range: Range) -> Review {
-        Review { branch, range, read: BTreeMap::new(), said: BTreeMap::new(), again: Vec::new(), open: None, places: BTreeMap::new(), closed: BTreeMap::new(), whole: BTreeSet::new(), all: false, show_read: false, fold: false }
+        Review { branch, range, read: BTreeMap::new(), said: BTreeMap::new(), again: Vec::new(), parts: BTreeMap::new(), by_files: false, open: None, part: None, places: BTreeMap::new(), closed: BTreeMap::new(), whole: BTreeSet::new(), all: false, show_read: false, only_changed: false, fold: false }
     }
 }
 
@@ -109,6 +121,9 @@ impl Saved {
                     None => review.said.remove(path),
                 };
             }
+        }
+        for (path, parts) in own.iter().flat_map(|o| &o.parts) {
+            review.parts.entry(path.clone()).or_default().extend(parts);
         }
         let Review { read, again, .. } = &mut review;
         again.retain(|path| !read.contains_key(path));

@@ -9,6 +9,7 @@ func tr(_ key: String, _ args: CVarArg...) -> String { String(format: tr(key), l
 
 /// `%lld files` and the like.
 func count(_ key: String, _ n: Int) -> String { String.localizedStringWithFormat(tr(key), n) }
+func count(_ key: String, _ n: Int, _ name: String) -> String { String.localizedStringWithFormat(tr(key), n, name) }
 
 enum Words {
     static func bytes(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .file) }

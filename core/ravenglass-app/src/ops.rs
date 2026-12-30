@@ -72,6 +72,15 @@ pub enum GitOp {
     Spot { versions: Vec<Version>, at: Where },
     /// The other way round: where lines of a merge request are in a document.
     Seats { doc: Arc<Doc>, spots: Vec<Spot> },
+    /// The reader is about to look for something, or to follow a name of what
+    /// is open: what that needs is read already.
+    Warm { files: Arc<Listing>, open: Option<Where> },
+    /// Lines of the files that have these words. A later search stops the
+    /// ones before it: nobody waits for them any more.
+    Find { round: u64, files: Arc<Listing>, query: String, changed: bool },
+    /// Where the name at `unit` of a line is defined; or where it is used, if
+    /// that is asked for, or if it is defined right there.
+    Define { round: u64, files: Arc<Listing>, at: Where, unit: u32, uses: bool },
 }
 
 #[derive(Debug)]
@@ -87,6 +96,54 @@ pub enum GitOutput {
     Spot(Result<Spot, SpotError>),
     /// One for each that was asked for.
     Seats(Vec<Seat>),
+    Found(Found),
+    Defined(Defined),
+    Warmed,
+}
+
+/// A place in a file that was found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hit {
+    pub path: Arc<str>,
+    /// The file is gone: it is a line of its old text.
+    pub old: bool,
+    pub line: u32,
+    /// What was found in the line, in UTF-16 units; 0 long: the line itself.
+    pub start: u32,
+    pub len: u32,
+    /// The line, without its indent, and what was found in that.
+    pub text: Arc<str>,
+    pub marks: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// There are others.
+    pub more: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sought {
+    /// Where the name is defined.
+    #[default]
+    Definitions,
+    /// Where it is used: that is what was asked for.
+    Uses,
+    /// The same, because it isn't defined in these files.
+    NotDefined,
+}
+
+/// What came of following a name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Defined {
+    /// Empty: there is no name at that place.
+    pub name: String,
+    pub sought: Sought,
+    /// The likeliest first.
+    pub found: Found,
+    /// So many of them fit as well as the first.
+    pub sure: u32,
 }
 
 impl Operation for GitOp {

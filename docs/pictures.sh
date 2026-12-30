@@ -155,6 +155,43 @@ test("a gift card pays what is left on it", () => {
 });
 TS
 
+cat > "$work/guide.md" <<'MD'
+# Gift cards pay for an order
+
+A card pays [what is left on it](src/cart/gift-card.ts:8-10), and the customer owes the rest. The paper coupons are gone. Decide whether tax is owed on what a card pays.
+
+## What a card is
+
+A code and the money that is left. It never pays [more than there is](src/cart/gift-card.ts:9).
+
+```changes
+src/cart/gift-card.ts
+```
+
+## The sum of an order
+
+Begin with [how the card is taken off](src/cart/total.ts:23-25): after the tax, not before. Free delivery now begins [at 50, not above it](src/cart/total.ts:20), which nobody asked for.
+
+```changes
+src/cart/total.ts
+tests/total.test.ts
+```
+
+```remark problem src/cart/total.ts:20
+An order of exactly 50 was charged for its delivery before. Is this meant?
+```
+
+## The way to the bank
+
+```changes
+src/checkout/
+```
+
+```remark question src/checkout/payment.ts:8
+Who takes the money off the card, if the payment fails after this?
+```
+MD
+
 cat > "$work/script" <<S
 open $shop
 size 1280 820
@@ -176,5 +213,12 @@ wait
 shot range-dark
 light light
 shot range
+key esc
+tell guide set $work/guide.md
+expect guided true
+wait
+shot guide
+light dark
+shot guide-dark
 S
 RAVENGLASS_SCRIPT="$work/script" RAVENGLASS_SUPPORT="$work/support" RAVENGLASS_SHOTS="${OUT:-$OLDPWD}" "$app"

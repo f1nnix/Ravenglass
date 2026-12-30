@@ -1,7 +1,7 @@
 # Ravenglass's core: the Crux app and everything around it. See ../CLAUDE.md.
 [workspace]
 resolver = "3"
-members = ["ravenglass-text", "ravenglass-app", "ravenglass-runtime", "ravenglass-ffi"]
+members = ["ravenglass-text", "ravenglass-names", "ravenglass-guide", "ravenglass-app", "ravenglass-runtime", "ravenglass-command", "ravenglass-ffi"]
 
 [workspace.package]
 edition = "2024"
@@ -11,8 +11,11 @@ publish = false
 
 [workspace.dependencies]
 ravenglass-text = { path = "ravenglass-text" }
+ravenglass-names = { path = "ravenglass-names" }
+ravenglass-guide = { path = "ravenglass-guide" }
 ravenglass-app = { path = "ravenglass-app" }
 ravenglass-runtime = { path = "ravenglass-runtime" }
+ravenglass-command = { path = "ravenglass-command" }
 
 crux_core = "0.20"
 imara-diff = { version = "0.2", default-features = false }
@@ -23,6 +26,7 @@ parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+tree-sitter = "0.26"
 
 [profile.dev]
 opt-level = 1

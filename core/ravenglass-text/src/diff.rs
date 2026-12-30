@@ -28,16 +28,30 @@ pub fn hunks(old: &Text, new: &Text) -> Vec<Hunk> {
 
 /// Where each line of `from` is in `to`, [`GONE`] if it isn't there.
 pub fn map_lines(from: &Text, to: &Text) -> Vec<u32> {
-    let mut map = Vec::with_capacity(from.len());
+    map(from.len(), hunks(from, to).into_iter())
+}
+
+/// The same for lines of which only these numbers are known.
+pub fn map_numbers(from: &[u32], to: &[u32]) -> Vec<u32> {
+    let mut input: InternedInput<u32> = InternedInput::default();
+    input.update_before(from.iter().copied());
+    input.update_after(to.iter().copied());
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_no_heuristic(&input);
+    map(from.len(), diff.hunks().map(|h| Hunk { old: h.before, new: h.after }))
+}
+
+fn map(count: usize, hunks: impl Iterator<Item = Hunk>) -> Vec<u32> {
+    let mut map = Vec::with_capacity(count);
     let mut shift = 0i64;
-    for h in hunks(from, to) {
+    for h in hunks {
         while (map.len() as u32) < h.old.start {
             map.push((map.len() as i64 + shift) as u32);
         }
         map.resize(h.old.end as usize, GONE);
         shift = h.new.end as i64 - h.old.end as i64;
     }
-    while map.len() < from.len() {
+    while map.len() < count {
         map.push((map.len() as i64 + shift) as u32);
     }
     map

@@ -35,8 +35,8 @@ impl Model {
         if self.talking || !self.has_talk() {
             return;
         }
-        self.leave(TALK, remember);
-        (self.open, self.talking) = (None, true);
+        self.leave(TALK, None, remember);
+        (self.open, self.talking, self.guiding) = (None, true, false);
         self.stale = true;
         self.touch(out);
         self.hear(out);

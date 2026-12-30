@@ -43,4 +43,12 @@ time letter type e
 time letter type r
 key esc
 wait
+do findText:
+wait
+time words type return
+wait
+time words type  value
+wait
+key esc
+wait
 print memory

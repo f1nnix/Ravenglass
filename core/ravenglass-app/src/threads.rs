@@ -96,6 +96,10 @@ impl Threads {
         Threads { rests: self.rests, ..Threads::default() }
     }
 
+    pub(crate) fn is_turned(&self, id: &str) -> bool {
+        self.turned.contains(id)
+    }
+
     /// The open file has another text: its threads go along with their lines
     /// till git says where they are.
     pub(crate) fn follow(&mut self, was: &Doc, doc: &Doc, map: &[u32]) {

@@ -15,17 +15,22 @@
 //! * [`talk`]: the page of the request itself: its description, and what was
 //!   said about all of it;
 //! * [`saved`]: what is kept until the next time;
-//! * [`fuzzy`]: finding by a few letters.
+//! * [`guided`]: the guide an agent wrote: blocks, their parts of files;
+//! * [`fuzzy`]: finding by a few letters;
+//! * [`seek`]: going to where a name is defined, to lines that have some
+//!   words, and back.
 
 pub mod acts;
 pub mod comments;
 pub mod fuzzy;
+pub mod guided;
 pub mod hub;
 pub mod model;
 pub mod ops;
 pub mod points;
 pub mod requests;
 pub mod saved;
+pub mod seek;
 pub mod talk;
 pub mod threads;
 pub mod tree;
@@ -36,9 +41,11 @@ use std::sync::Arc;
 use crux_core::macros::effect;
 use crux_core::render::{RenderOperation, render};
 use crux_core::{App, Command};
+use ravenglass_guide::Lines;
 
 pub use acts::Approval;
 pub use comments::CommentTrouble;
+pub use guided::{BlockState, Checked, GUIDE, Guided, Numbers, REMARK, Seated};
 pub use hub::{Asked, HubTrouble};
 pub use model::{Model, PaletteKind, Phase, Reveal, Seen, Target, Toast};
 pub use ops::*;
@@ -49,7 +56,7 @@ pub use threads::{Note, Thread};
 pub use tree::{Row, Tree};
 pub use view::{CommentView, OpenView, PaletteRow, PaletteView, TalkView, ThreadView, TreeRow, ViewModel};
 
-pub use ravenglass_text;
+pub use {ravenglass_guide, ravenglass_text};
 
 #[effect]
 pub enum Effect {
@@ -75,15 +82,26 @@ pub enum Event {
     Refresh,
     Quitting,
 
-    /// Read this file (from the tree, the palette), or the page [`TALK`].
+    /// Read this file (from the tree, the palette), or the page [`TALK`] or
+    /// [`GUIDE`].
     Select(String),
+    /// What this block has of a file.
+    SelectPart { path: String, part: u32 },
+    /// To a file, a folder or lines, as they are now.
+    GoTo { path: String, folder: bool, lines: Option<Lines> },
     /// To the next change or the one before; `seen` is on the screen now.
     Step { forward: bool, seen: Seen },
     /// To the next changed file or the one before; before the first is the
     /// page of the merge request.
     StepFile { forward: bool },
-    /// To the file that was open before this one.
+    /// To the place that was left for this one, and on again.
     Back,
+    Forward,
+    /// The key that follows names is held: one may be followed soon.
+    Warm,
+    /// To where the name at `unit` (UTF-16) of this line is defined, or, if
+    /// that is what is asked for, used.
+    Define { old: bool, line: u32, unit: u32, uses: bool },
     /// The user scrolled the open document `doc`.
     Scrolled { doc: u64, seen: Seen },
 
@@ -97,6 +115,8 @@ pub enum Event {
     SetWrap(bool),
     /// Show the lines folded before change `n`.
     OpenGap(u32),
+    /// Show these changes, which are the business of other blocks.
+    OpenAside { from: u32, to: u32 },
     /// Fold the block that begins at `line`, or unfold it (`None`: the one
     /// the reader is in; `seen` is on the screen now).
     ToggleBlock { line: Option<u32>, seen: Seen },
@@ -112,11 +132,25 @@ pub enum Event {
     /// Close every folder of the list, or open them if all are closed.
     ToggleFolders,
 
-    SetRead { path: String, read: bool },
-    /// Everything that changed in this folder.
+    /// A file, or what a block has of it.
+    SetRead { path: String, part: Option<u32>, read: bool },
+    /// Everything that changed in this folder, or in this block.
     SetFolderRead { path: String, read: bool },
     /// The open file is read: on to the next one that isn't.
     ReadAndNext,
+
+    /// A guide, which was checked with the code as it is. `quiet`: the reader
+    /// is typing, so its page doesn't come.
+    SetGuide { guide: Box<Checked>, quiet: bool },
+    ClearGuide,
+    /// The list goes by the files, though there is a guide.
+    ByFiles(bool),
+    /// To this place of the guide.
+    FollowLink(u32),
+    /// A remark of the guide goes from the screen; its words go into the box
+    /// of a comment.
+    Dismiss(String),
+    Discuss(String),
 
     Palette(PaletteInput),
     /// The accounts at GitLab, as they are now.
@@ -163,6 +197,10 @@ pub enum Event {
 pub enum PaletteInput {
     /// Find a file.
     Files,
+    /// Find lines by their words. `None`: by the last ones.
+    Text(Option<String>),
+    /// Look only in what changed, or in all files.
+    Scope { changed: bool },
     /// Choose from what to what.
     Points,
     /// Choose a merge request; a copy of its project may be in `folders`.
@@ -181,6 +219,8 @@ pub enum Reply {
     Opened { serial: u64, result: Result<Repo, OpenError> },
     Repo { serial: u64, repo: Repo },
     Kept { serial: u64, text: Option<String> },
+    /// The guides that are kept `of` a folder or a merge request.
+    Guides { serial: u64, of: String, text: Option<String> },
     Listed { serial: u64, range: Range, result: Result<Box<Listing>, ListError> },
     Loaded { serial: u64, file: Wanted, loaded: Loaded },
     Points { serial: u64, points: Points },
@@ -205,6 +245,10 @@ pub enum Reply {
     Done { id: u64, answer: WebAnswer },
     Approval { round: u64, answer: WebAnswer },
     About { round: u64, answer: WebAnswer },
+    Defined { round: u64, at: Where, defined: Defined },
+    Found { round: u64, found: Found },
+    /// Nothing to do: it was only to be read already.
+    Warmed,
     Changed,
     Slept(Nap),
 }

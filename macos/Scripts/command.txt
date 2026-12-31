@@ -23,6 +23,8 @@ expect path Sources/Billing/DiscountRule.swift
 # The agent changes the code: the guide holds, and says what is new.
 run printf '\nlet rate = 2\n' >> Sources/Billing/Discount.swift
 until changed 6
+# It is in the list before its lines are counted.
+wait
 expect blocks - What a discount is 17, + How an order goes on 9, + Tidying up 59, + Not in the guide 4
 tell guide get
 expect ended 0

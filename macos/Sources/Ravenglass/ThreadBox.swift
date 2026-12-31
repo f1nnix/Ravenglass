@@ -211,6 +211,8 @@ final class ThreadText: NSTextView, NSTextViewDelegate {
     /// A place in the code, and a block, by its number in the guide.
     var onPlace: (UInt32) -> Void = { _ in }
     var onBlock: (Int) -> Void = { _ in }
+    /// Before any link is followed: where in the text it is.
+    var onLink: (Int) -> Void = { _ in }
 
     /// Of an older kind, which can be measured without a view.
     static func container(_ manager: NSLayoutManager = NSLayoutManager()) -> NSTextContainer {
@@ -241,6 +243,7 @@ final class ThreadText: NSTextView, NSTextViewDelegate {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        onLink(charIndex)
         if let own = link as? String {
             let number = own.drop { $0 != ":" }.dropFirst()
             if own.hasPrefix(NoteText.edit) { UInt64(number).map(onEdit) } else if own.hasPrefix(NoteText.place) { UInt32(number).map(onPlace) } else { Int(number).map(onBlock) }
@@ -249,13 +252,17 @@ final class ThreadText: NSTextView, NSTextViewDelegate {
     }
 
     /// For the self-check: the middle of a link's words in the window, from its
-    /// top left corner.
+    /// top left corner; of those in its first line, if it is broken.
     func link(_ words: String) -> NSPoint? {
         guard let textContainer, let layoutManager, let window else { return nil }
         var found: NSRect?
         attributedString().enumerateAttribute(.link, in: NSRange(location: 0, length: string.utf16.count)) { link, r, stop in
             guard link != nil, (string as NSString).substring(with: r) == words else { return }
-            found = layoutManager.boundingRect(forGlyphRange: layoutManager.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: textContainer)
+            let glyphs = layoutManager.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { part, last in
+                found = part
+                last.pointee = true
+            }
             stop.pointee = true
         }
         return found.map { convert(NSPoint(x: $0.midX, y: $0.midY), to: nil) }.map { NSPoint(x: $0.x, y: window.frame.height - $0.y) }

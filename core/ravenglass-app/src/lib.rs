@@ -145,8 +145,10 @@ pub enum Event {
     ClearGuide,
     /// The list goes by the files, though there is a guide.
     ByFiles(bool),
-    /// To this place of the guide.
+    /// To this place of the guide. From its page, that stays beside the code.
     FollowLink(u32),
+    /// The guide stands beside the open file, or doesn't.
+    Beside(bool),
     /// A remark of the guide goes from the screen; its words go into the box
     /// of a comment.
     Dismiss(String),

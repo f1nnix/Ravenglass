@@ -105,6 +105,12 @@ extension Island.Text {
         set { set("sidebar", newValue) }
     }
 
+    /// How wide the guide is beside the code, once the user has moved the line.
+    static var guide: CGFloat? {
+        get { get("guide") }
+        set { if let newValue { set("guide", newValue) } }
+    }
+
     static var isSidebarHidden: Bool {
         get { get("sidebarHidden") ?? false }
         set { set("sidebarHidden", newValue) }

@@ -30,6 +30,32 @@ import QuartzCore
         add(a, to: layer, done)
     }
 
+    /// Lets a view slide `delta` away from where it is. Then `done`: it is back
+    /// in its place, and is to be hidden.
+    static func leave(_ layer: CALayer, _ key: String, by delta: CGFloat, done: @escaping () -> Void) {
+        guard isOn else { return done() }
+        let a = CASpringAnimation(perceptualDuration: Island.Motion.move, bounce: 0)
+        a.keyPath = key
+        a.isAdditive = true
+        (a.fromValue, a.toValue) = (0, delta)
+        (a.duration, a.fillMode, a.isRemovedOnCompletion) = (a.settlingDuration, .forwards, false)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated {
+            done()
+            layer.removeAnimation(forKey: "leave")
+        } }
+        layer.add(a, forKey: "leave")
+        CATransaction.commit()
+    }
+
+    /// It is wanted again: how far it has gone, if it was on its way.
+    static func stay(_ layer: CALayer) -> CGFloat? {
+        guard layer.animation(forKey: "leave") != nil else { return nil }
+        let gone = (layer.presentation()?.position.x ?? layer.position.x) - layer.position.x
+        layer.removeAnimation(forKey: "leave")
+        return gone
+    }
+
     static func fadeIn(_ layer: CALayer, _ time: Double = Island.Motion.appear) {
         guard !isForbidden else { return }
         let a = CABasicAnimation(keyPath: "opacity")

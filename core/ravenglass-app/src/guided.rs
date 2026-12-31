@@ -292,6 +292,7 @@ impl Model {
         self.reading_parts.clear();
         // What was read of parts is kept: the same guide may come again.
         self.guiding &= self.guided.is_some();
+        self.beside &= self.guided.is_some();
         let docs: Vec<(Arc<str>, Arc<Doc>)> = self.files.iter().filter_map(|(p, f)| Some((p.clone(), f.doc.clone()?))).collect();
         for (path, doc) in docs {
             let (doc, sorted) = self.cut(&path, doc);
@@ -385,8 +386,22 @@ impl Model {
             return;
         }
         self.leave(GUIDE, None, remember);
-        (self.open, self.talking, self.guiding) = (None, false, true);
+        (self.open, self.talking, self.guiding, self.beside) = (None, false, true, false);
         self.stale = true;
+        self.touch(out);
+    }
+
+    /// The guide is on the screen together with a file. It isn't on the page
+    /// of the request, but is there again after it.
+    pub(crate) fn is_beside(&self) -> bool {
+        self.beside && self.open.is_some() && self.guided.is_some()
+    }
+
+    pub(crate) fn set_beside(&mut self, on: bool, out: &mut Out) {
+        if self.guided.is_none() || self.open.is_none() || self.beside == on {
+            return;
+        }
+        self.beside = on;
         self.touch(out);
     }
 
@@ -473,10 +488,12 @@ impl Model {
 
     /// To what isn't read of a block, or to its beginning.
     pub(crate) fn go_to_block(&mut self, block: u32, remember: bool, out: &mut Out) {
+        let was_there = self.guiding;
         let own: Vec<Pair> = self.pairs().into_iter().filter(|p| p.block == block).collect();
         if let Some(p) = own.iter().find(|p| !self.is_pair_read(p)).or(own.first()) {
             self.show_part(&p.path.clone(), Some(block), Want::First, remember, out);
         }
+        self.beside |= was_there && !self.guiding;
     }
 
     /// To lines as they are now, or to a file or a folder.
@@ -484,11 +501,14 @@ impl Model {
         self.go_there(path, folder, lines.map(Want::Lines), out);
     }
 
-    /// Where a link of the guide leads.
+    /// Where a link of the guide leads. Who follows it from the page wants to
+    /// read on there: it stays beside the code.
     pub(crate) fn follow_link(&mut self, place: u32, out: &mut Out) {
         let Some(guided) = self.guided.clone() else { return };
         let Some(seat) = guided.kept.seats.get(place as usize) else { return };
+        let was_there = self.guiding;
         self.go_there(&seat.path, seat.folder, seat.lines.map(|_| Want::Link(place)), out);
+        self.beside |= was_there && !self.guiding;
     }
 
     fn go_there(&mut self, path: &str, folder: bool, want: Option<Want>, out: &mut Out) {

@@ -15,13 +15,15 @@ use crate::view::PaletteRow;
 use crate::{Out, Reply};
 
 /// A place the reader left.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Stop {
     pub path: Arc<str>,
     /// The block whose part of the file was read.
     pub part: Option<u32>,
     /// `None`: a page, or a file that never came.
     pub place: Option<Place>,
+    /// The guide was beside it.
+    pub beside: bool,
 }
 
 /// Places that are remembered, each way.
@@ -36,7 +38,7 @@ impl Model {
         let path = self.here()?;
         let part = self.open.as_ref().and_then(|o| o.part);
         let place = if self.is_page() { None } else { self.places.get(&place_name(&path, part)).copied() };
-        Some(Stop { path, part, place })
+        Some(Stop { path, part, place, beside: self.beside })
     }
 
     /// The reader goes somewhere of their own will: from there they can come
@@ -58,11 +60,16 @@ impl Model {
                 GUIDE => self.guided.is_some(),
                 path => self.exists(path),
             };
-            if !is_there || here.as_ref() == Some(&to) {
+            let is_here = here.as_ref().is_some_and(|h| (&h.path, h.part, h.place) == (&to.path, to.part, to.place));
+            if !is_there || is_here {
                 continue;
             }
             if let Some(here) = here {
                 if back { self.ahead.push(here) } else { self.back.push(here) }
+            }
+            // Beside a file the guide stands as the reader has it now.
+            if self.guiding {
+                self.beside = to.beside;
             }
             return self.go_to(&to, out);
         }

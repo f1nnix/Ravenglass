@@ -51,6 +51,8 @@ pub struct ViewModel {
     pub guided: Option<Arc<Guided>>,
     pub blocks: Arc<Vec<BlockState>>,
     pub guiding: bool,
+    /// It stands beside the open file.
+    pub beside: bool,
     pub by_blocks: bool,
     /// For those who ask from outside: all there is, and the line at the top
     /// of the screen.
@@ -362,6 +364,7 @@ pub fn view(m: &Model) -> ViewModel {
         guided: m.guided.clone(),
         blocks: m.blocks.clone(),
         guiding: m.guiding,
+        beside: m.is_beside(),
         by_blocks: m.by_blocks(),
         listing: m.listing.clone(),
         top: m.top(),

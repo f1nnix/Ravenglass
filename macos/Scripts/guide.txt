@@ -19,6 +19,7 @@ link Go to the Code
 wait
 expect path Sources/Billing/DiscountRule.swift
 expect part 0
+expect split true
 do goBack:
 wait
 expect path
@@ -85,24 +86,26 @@ expect read 1
 key b
 wait
 expect by-blocks true
-# The page, from anywhere.
+# The guide beside the code, from anywhere, and away again.
 key shift+b
 wait
-expect path
+expect split true
+expect path Sources/Orders/Order.swift
 link keeps the list
 expect path Sources/Orders/Order.swift
 expect lines-selected :7-8
+do showGuide: Hide the Guide
+wait
+expect split false
+expect path Sources/Orders/Order.swift
 do showGuide: Show the Guide
 wait
-do goBack: Go Back
-wait
-expect path Sources/Orders/Order.swift
-# To the code of a block.
-do showGuide:
-wait
+expect split true
 key end
 wait
 press Show the next change
 wait
+expect path Sources/Orders/Order.swift
 do showGuide:
 wait
+expect split false

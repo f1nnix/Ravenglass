@@ -310,6 +310,78 @@ fn the_page_leads_to_the_code_of_a_block() {
     assert_eq!(part(&s).0, "a.rs");
 }
 
+/// Whether the guide is alone, or beside a file, and which.
+fn stands(s: &Shell) -> (bool, bool, String) {
+    let v = s.view();
+    (v.guiding, v.beside, v.open.map(|o| o.path.to_string()).unwrap_or_default())
+}
+
+#[test]
+fn the_guide_stays_beside_the_code_its_links_lead_to() {
+    let mut s = some();
+    guide(&mut s, TWO);
+    s.send(Event::FollowLink(0));
+    assert_eq!(stands(&s), (false, true, "a.rs".into()));
+    assert!(matches!(s.view().reveal.target, Target::Line { line: 1, to: 6, .. }));
+    // It stays, wherever the reader goes from there.
+    s.send(Event::Select("z.rs".into()));
+    s.send(Event::StepFile { forward: false });
+    s.send(Event::StepFile { forward: false });
+    assert_eq!(stands(&s), (false, true, "b/two.rs".into()));
+    // Before the first file is the guide, and it is here.
+    for _ in 0..4 {
+        s.send(Event::StepFile { forward: false });
+    }
+    assert_eq!((stands(&s), part(&s).1), ((false, true, "a.rs".into()), Some(0)));
+    // Till it is put away, or is to be seen alone.
+    s.send(Event::Beside(false));
+    assert_eq!(stands(&s), (false, false, "a.rs".into()));
+    s.send(Event::Beside(true));
+    assert_eq!(stands(&s), (false, true, "a.rs".into()));
+    s.send(Event::Select("/".into()));
+    assert_eq!(stands(&s), (true, false, String::new()));
+    // To go on from the page is no link: the code has all the room.
+    s.send(Event::StepFile { forward: true });
+    assert_eq!(stands(&s), (false, false, "a.rs".into()));
+}
+
+#[test]
+fn the_way_back_has_the_guide_as_it_stood() {
+    let mut s = some();
+    guide(&mut s, TWO);
+    s.send(Event::SelectPart { path: "/0".into(), part: 0 });
+    assert_eq!(stands(&s), (false, true, "a.rs".into()));
+    s.send(Event::Select("z.rs".into()));
+    s.send(Event::Back);
+    assert_eq!(stands(&s), (false, true, "a.rs".into()));
+    s.send(Event::Back);
+    assert_eq!(stands(&s), (true, false, String::new()));
+    s.send(Event::Forward);
+    assert_eq!(stands(&s), (false, true, "a.rs".into()));
+    // Who put it away doesn't get it again by going back in the code.
+    s.send(Event::Select("z.rs".into()));
+    s.send(Event::Beside(false));
+    s.send(Event::Back);
+    assert_eq!(stands(&s), (false, false, "a.rs".into()));
+}
+
+#[test]
+fn a_link_in_the_code_brings_no_guide_and_no_guide_stays_without_one() {
+    let mut s = some();
+    guide(&mut s, TWO);
+    s.send(Event::StepFile { forward: true });
+    s.send(Event::FollowLink(0));
+    assert_eq!(stands(&s), (false, false, "a.rs".into()));
+    s.send(Event::Beside(true));
+    s.send(Event::ClearGuide);
+    assert_eq!(stands(&s), (false, false, "a.rs".into()));
+    s.send(Event::Beside(true));
+    assert!(!s.view().beside);
+    // The next one comes with its page, as the first did.
+    guide(&mut s, TWO);
+    assert_eq!(stands(&s), (true, false, String::new()));
+}
+
 #[test]
 fn who_writes_is_not_led_away() {
     let mut s = in_request(&[("a.rs", "1\n2\n3\n"), ("b.rs", "1\n")], &[("a.rs", "1\ntwo\n3\n"), ("b.rs", "2\n")]);

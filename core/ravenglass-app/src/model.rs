@@ -201,6 +201,8 @@ pub struct Model {
     pub talking: bool,
     /// The page of the guide is.
     pub guiding: bool,
+    /// The guide stays beside the file that is open.
+    pub beside: bool,
     pub reveal: Reveal,
     pub fold: bool,
     pub all: bool,
@@ -392,6 +394,7 @@ impl Model {
             Event::ClearGuide => self.clear_guide(out),
             Event::ByFiles(by_files) => self.set_order(by_files, out),
             Event::FollowLink(place) => self.follow_link(place, out),
+            Event::Beside(on) => self.set_beside(on, out),
             // Somebody who writes isn't led away from it.
             Event::GoTo { .. } if self.writing.is_some() => {}
             Event::GoTo { path, folder, lines } => self.go_to_address(&path, folder, lines, out),
@@ -701,6 +704,7 @@ impl Model {
                     self.open = None;
                     self.talking = r.open.as_deref() == Some(TALK) && self.saved.request.is_some();
                     self.guiding = r.open.as_deref() == Some(GUIDE);
+                    self.beside = r.beside;
                     if let Some(path) = r.open.filter(|p| self.phase == Phase::Review && *p != TALK && *p != GUIDE) {
                         self.open = Some(Open::new(path.into(), r.part, None, Want::Left));
                     }
@@ -713,7 +717,7 @@ impl Model {
                     self.closed.clear();
                     self.whole.clear();
                     self.parts.clear();
-                    (self.open, self.talking, self.guiding, self.by_files) = (None, false, false, false);
+                    (self.open, self.talking, self.guiding, self.beside, self.by_files) = (None, false, false, false, false);
                 }
             }
             self.range = Some(range);
@@ -722,6 +726,7 @@ impl Model {
             self.find_guide(out);
             self.places = kept;
             self.guiding &= self.guided.is_some();
+            self.beside &= self.guided.is_some();
         }
         self.repo = Some(listing.repo.clone());
         let listing = Arc::new(listing);
@@ -1149,7 +1154,11 @@ impl Model {
 
     /// Before the first file: the pages, from the last one to the first.
     fn step_page(&mut self, out: &mut Out) {
-        if !self.is_page() && self.has_talk() { self.show_talk(true, out) } else { self.show_guide(true, out) }
+        if !self.is_page() && self.has_talk() {
+            self.show_talk(true, out);
+        } else if !self.is_beside() {
+            self.show_guide(true, out);
+        }
     }
 
     /// The changed file closest to a path that is gone; one that is in the
@@ -1517,6 +1526,7 @@ impl Model {
             again: self.again.iter().cloned().collect(),
             parts: self.parts.iter().filter(|(p, h)| known(p) && !h.is_empty()).map(|(p, h)| (p.clone(), h.clone())).collect(),
             by_files: self.by_files,
+            beside: self.beside,
             open: self.here().map(|p| p.to_string()),
             part: self.open.as_ref().and_then(|o| o.part),
             places: self.places.iter().filter(|(p, _)| known(p.split('\n').next().unwrap_or(p))).map(|(p, at)| (p.clone(), *at)).collect(),

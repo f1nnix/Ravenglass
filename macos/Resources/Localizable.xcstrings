@@ -2097,12 +2097,32 @@
         }
       }
     },
+    "Hide the Guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть путеводитель"
+          }
+        }
+      }
+    },
     "Hide the List": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Скрыть список"
+          }
+        }
+      }
+    },
+    "Hide the guide": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть путеводитель"
           }
         }
       }
@@ -3613,22 +3633,22 @@
         }
       }
     },
-    "There is a newer version, but this folder has changes of its own": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Есть версия новее, но в этой папке свои изменения"
-          }
-        }
-      }
-    },
     "There is a guide to this change now": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "К этому изменению теперь есть путеводитель"
+          }
+        }
+      }
+    },
+    "There is a newer version, but this folder has changes of its own": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть версия новее, но в этой папке свои изменения"
           }
         }
       }

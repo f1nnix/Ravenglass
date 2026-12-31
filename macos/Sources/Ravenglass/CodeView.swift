@@ -675,6 +675,11 @@ final class CodeView: NSView, PageEvents, Styled {
         override init(layer: Any) { super.init(layer: layer) }
         required init?(coder: NSCoder) { fatalError() }
 
+        /// It moves only when it is told to. By itself it would fade from the
+        /// line it had before to its new one, and that is drawn later than it
+        /// is asked for, when nobody forbids it any more.
+        override func action(forKey event: String) -> (any CAAction)? { nil }
+
         override func draw(in ctx: CGContext) {
             MainActor.assumeIsolated { owner?.paint(self, ctx) }
         }
@@ -900,11 +905,14 @@ final class CodeView: NSView, PageEvents, Styled {
         let key = old.key(atRow: first), y = scroll.offset - CGFloat(first) * known
         let new = make(doc)
         let to = key.flatMap(new.top).map { CGFloat($0) * row + y } ?? scroll.offset
-        (rows.values).forEach(retire)
-        rows = [:]
-        column = new
-        scroll.place(height: height, offset: to)
-        tile()
+        // Or the system fades from all the rows as they were to the new ones.
+        Motion.still {
+            (rows.values).forEach(retire)
+            rows = [:]
+            column = new
+            scroll.place(height: height, offset: to)
+            tile()
+        }
         if box.hasFocus { seeBox() }
     }
 

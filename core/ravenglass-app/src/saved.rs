@@ -47,6 +47,9 @@ pub struct Review {
     /// The list goes by the files, though there is a guide.
     #[serde(default)]
     pub by_files: bool,
+    /// The guide stands beside the open file.
+    #[serde(default)]
+    pub beside: bool,
     /// The open file, or `TALK`, or `GUIDE`, and which block's part of it.
     #[serde(default)]
     pub open: Option<String>,
@@ -73,7 +76,7 @@ pub struct Review {
 
 impl Review {
     pub fn new(branch: Option<String>, range: Range) -> Review {
-        Review { branch, range, read: BTreeMap::new(), said: BTreeMap::new(), again: Vec::new(), parts: BTreeMap::new(), by_files: false, open: None, part: None, places: BTreeMap::new(), closed: BTreeMap::new(), whole: BTreeSet::new(), all: false, show_read: false, only_changed: false, fold: false }
+        Review { branch, range, read: BTreeMap::new(), said: BTreeMap::new(), again: Vec::new(), parts: BTreeMap::new(), by_files: false, beside: false, open: None, part: None, places: BTreeMap::new(), closed: BTreeMap::new(), whole: BTreeSet::new(), all: false, show_read: false, only_changed: false, fold: false }
     }
 }
 

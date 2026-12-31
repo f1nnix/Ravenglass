@@ -71,5 +71,5 @@ do goToFile:
 wait
 type the guide
 wait
-expect lines Show the Guide, Remove the Guide
+expect lines Hide the Guide, Remove the Guide
 shot guide-palette

@@ -1,6 +1,7 @@
 // The page of the guide: what an agent wrote about the whole change, and its
-// blocks with their words. A link leads to the code. It is only read: what is
-// done with the changes is done where they are.
+// blocks with their words. A link leads to the code, and then this page stands
+// beside it. It is only read: what is done with the changes is done where they
+// are.
 
 import AppKit
 import Islands
@@ -17,6 +18,13 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
     /// What the text was made of, and for which width it was set.
     private var texts: [String: NSAttributedString] = [:]
     private var isMade = false, width: CGFloat = 0, height: CGFloat = 0, view: CGFloat = 0
+    /// The link that was followed last, while nobody has scrolled since: the
+    /// reader looks at it when the page makes room for the code.
+    private var held: (at: Int, offset: CGFloat)?
+
+    /// On its way out: what is clicked is what it uncovers.
+    var isAway = false
+    override func hitTest(_ point: NSPoint) -> NSView? { isAway ? nil : super.hitTest(point) }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -32,6 +40,7 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
         scroll.onPut = { [weak self] in self?.place() }
         scroll.page.addSubview(text)
         text.onKey = { [weak self] in self?.keyDown(with: $0) }
+        text.onLink = { [weak self] at in self.map { $0.held = (at, $0.scroll.offset) } }
         text.setAccessibilityLabel(tr("Guide"))
         setAccessibilityElement(false)
         restyle()
@@ -58,10 +67,10 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
     }
 
     /// There is no guide any more: the next one begins at its top.
-    func clear() { (shown, texts, isMade, height) = (nil, [:], false, 0) }
+    func clear() { (shown, texts, isMade, height, held) = (nil, [:], false, 0, nil) }
 
-    /// The text in the width there is. The words at the top stay there, if
-    /// the new text has them too.
+    /// The text in the width there is. The link that was just followed stays
+    /// where it is; else the words at the top, if the new text has them too.
     private func arrange() {
         let wide = min(bounds.width - 2 * Island.Page.side, Island.Page.column)
         guard let shown, wide > 0, scroll.view > 0, let container = text.textContainer, let manager = text.layoutManager else { return }
@@ -72,9 +81,11 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
             view = scroll.view
             return
         }
-        let top = height > 0 ? first : nil
+        let top = height > 0 ? first : nil, words = text.string
+        var link = held.flatMap { h in abs(h.offset - scroll.offset) < 0.5 ? (at: h.at, y: y(at: h.at) - scroll.offset) : nil }
         if !isMade {
             let next = PageText.make(shown.guide, shown.states, &texts)
+            if next.string != words { link = nil }
             // What is chosen in it stays chosen.
             if next != text.attributedString() { text.textStorage?.setAttributedString(next) }
         }
@@ -82,8 +93,9 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
         manager.ensureLayout(for: container)
         view = scroll.view
         (isMade, width, height) = (true, wide, Island.Page.top + manager.usedRect(for: container).maxY.rounded(.up))
-        let after = top.flatMap { t in y(of: t.words).map { $0 - t.y } }
+        let after = link.map { y(at: $0.at) - $0.y } ?? top.flatMap { t in y(of: t.words).map { $0 - t.y } }
         scroll.place(height: height, offset: min(max(after ?? (top == nil ? 0 : scroll.settled), 0), max(0, height + scroll.tail - scroll.view)))
+        held = link.map { ($0.at, scroll.offset) }
         place()
     }
 
@@ -96,11 +108,19 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
     }
 
     private func y(of words: String) -> CGFloat? {
-        guard let container = text.textContainer, let manager = text.layoutManager else { return nil }
         let r = (text.string as NSString).range(of: words)
-        guard r.location != NSNotFound else { return nil }
-        return Island.Page.top + manager.boundingRect(forGlyphRange: manager.glyphRange(forCharacterRange: NSRange(location: r.location, length: 1), actualCharacterRange: nil), in: container).minY
+        return r.location == NSNotFound ? nil : y(at: r.location)
     }
+
+    /// Where a letter is in the content.
+    private func y(at letter: Int) -> CGFloat {
+        guard let container = text.textContainer, let manager = text.layoutManager else { return 0 }
+        return Island.Page.top + manager.boundingRect(forGlyphRange: manager.glyphRange(forCharacterRange: NSRange(location: letter, length: 1), actualCharacterRange: nil), in: container).minY
+    }
+
+    /// Where the column is, and how it comes there from where it was.
+    var left: CGFloat { text.frame.minX }
+    func move(from x: CGFloat) { text.layer.map { Motion.move($0, "position.x", from: x - left) } }
 
     private func place() {
         text.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: Island.Page.top + scroll.above, width: width, height: max(0, height - Island.Page.top))
@@ -142,4 +162,6 @@ final class GuidePage: NSView, PageEvents, Styled, ReadPage {
     // ----- for the self-check ------------------------------------------------------------------
 
     var says: String { text.string }
+    /// How far these words are from the top of what is seen.
+    func seen(_ words: String) -> CGFloat? { y(of: words).map { $0 - scroll.offset } }
 }

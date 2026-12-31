@@ -25,7 +25,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     private let root = Root()
     private let sidebar = Sidebar()
     private let host = HostView()
-    private let splitter = Splitter()
+    private let splitter = Splitter(), divider = Splitter()
     private let palette = PaletteView()
     private let shield = Shield()
     private let toast = Toast()
@@ -37,7 +37,14 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     var isTalking: Bool { state?.stage == .review && state?.talk != nil }
     /// That of the guide is.
     var isGuiding: Bool { state?.stage == .review && state?.guiding == true }
+    /// It stays beside the file that is open.
+    private var isBeside: Bool { state?.stage == .review && state?.beside == true }
+    /// It does, and there is room for both.
+    var isSplit: Bool { host.split > 0 }
     private var page: ReadPage? { isTalking ? talk : isGuiding ? guidePage : nil }
+    /// Beside the code it has the keys that scroll while it was clicked last.
+    var isInGuide: Bool { isSplit && (firstResponder as? NSView)?.isDescendant(of: guidePage) == true }
+    private var scrolled: ReadPage? { page ?? (isInGuide ? guidePage : nil) }
     /// What the keys are for.
     private var reader: NSView { page ?? code }
     /// The comment that is written, and its box.
@@ -91,7 +98,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         title = "Ravenglass"
         delegate = self
         contentView = root
-        for v in [sidebar, host, splitter, shield, palette, toast] as [NSView] { root.addSubview(v) }
+        for v in [sidebar, host, splitter, divider, shield, palette, toast] as [NSView] { root.addSubview(v) }
         root.onLayout = { [weak self] in self?.arrange() }
         root.onDrop = { AppDelegate.shared.open($0) }
         connect()
@@ -164,8 +171,9 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             self?.offerSkill()
         }
         guidePage.onKey = { [weak self] in self?.handle($0) ?? false }
-        guidePage.onPlace = { [weak self] in self?.send(.followLink(place: $0)) }
-        guidePage.onBlock = { [weak self] in self?.go(toBlock: $0) }
+        guidePage.onPlace = { [weak self] in self?.follow(.followLink(place: $0)) }
+        guidePage.onBlock = { [weak self] in self?.follow(.selectPart(path: TreeRow.guide + String($0), part: UInt32($0))) }
+        host.close.onPress = { [weak self] in self?.showGuide(nil) }
         sidebar.more.onPress = { [weak self] in self.map { $0.sidebar.more.open($0.moreMenu()) } }
         code.send = { [weak self] in self?.send($0) }
         code.onKey = { [weak self] in self?.handle($0) ?? false }
@@ -205,8 +213,13 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         palette.onScope = { [weak self] in self?.send(.paletteScope(changed: $0)) }
         splitter.onMove = { [weak self] x in
             guard let self else { return }
-            let most = min(Island.Window.sidebarMax, root.bounds.width - 3 * Island.Window.gap - Island.Window.contentMin)
+            let most = min(Island.Window.sidebarMax, root.bounds.width - 3 * Island.Window.gap - needs)
             Settings.sidebar = min(max(x - Island.Window.gap - 4, Island.Window.sidebarMin), most)
+            arrange()
+        }
+        divider.onMove = { [weak self] x in
+            guard let self else { return }
+            Settings.guide = divided(x - host.frame.minX)
             arrange()
         }
     }
@@ -281,14 +294,15 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         host.set(stage: s.stage)
         pending?.invalidate()
         // The keyboard goes along, unless something floats over them.
-        if (s.talk != nil) != (was?.talk != nil) || s.guiding != (was?.guiding ?? false), shield.isHidden {
+        let isTurned = (s.talk != nil) != (was?.talk != nil) || s.guiding != (was?.guiding ?? false)
+        if isTurned, shield.isHidden {
             if finding { closeFind() }
             makeFirstResponder(reader)
         }
         let project = s.request.flatMap { $0.link.components(separatedBy: "/-/").first }.flatMap(URL.init(string:))
         code.project = project
         if isTalking, let t = s.talk { talk.show(t, project: project) }
-        if isGuiding { guidePage.show(guide, s.blocks) }
+        if isGuiding || isBeside { guidePage.show(guide, s.blocks) }
         if page != nil || s.open == nil { showPage() }
         guard let o = s.open, s.stage == .review else {
             if s.stage != .review || !s.loading || page != nil { doc = nil; code.show(nil, path: "", state: .init(), reveal: nil) }
@@ -311,6 +325,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let isNew = doc?.id != o.documentId
         if isNew { doc = Doc(d, status: o.status) }
         showPage()
+        // Asked for beside the code, it is what is read next.
+        if !isTurned, s.beside != (was?.beside ?? false), was?.open != nil, shield.isHidden, !isTyping { makeFirstResponder(isSplit ? guidePage : code) }
         host.show(doc, s)
         let state = CodeView.State(fold: s.fold, old: Set(o.old.map(Int.init)), gaps: Set(o.gaps.map(Int.init)), closed: Set(o.closed.map(Int.init)), aside: Dictionary(uniqueKeysWithValues: o.aside.map { (Int($0.change), Int($0.block)) }), wraps: o.wraps, current: o.current.map(Int.init),
                                    takesComments: o.takesComments, drafts: o.drafts, comment: o.comment, threads: o.threads)
@@ -322,13 +338,18 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         }
     }
 
+    /// Who has the card: a file, a page, or the guide and a file together.
     private func showPage() {
         Motion.show(talk, isTalking)
-        Motion.show(guidePage, isGuiding)
+        guard host.isGuideWhole != isGuiding || host.wantsGuide != isBeside else { return }
+        host.turn(whole: isGuiding, beside: isBeside) { place() }
     }
 
-    /// To what isn't read of it, or to its beginning.
-    private func go(toBlock i: Int) { send(.selectPart(path: TreeRow.guide + String(i), part: UInt32(i))) }
+    /// A link of the guide: what it leads to is what is read next.
+    private func follow(_ i: Input) {
+        send(i)
+        if isSplit { makeFirstResponder(code) }
+    }
 
     func say(_ s: String) { toast.say(s) }
     var isOffering: Bool { sidebar.isOffering }
@@ -345,7 +366,15 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     private var isFull: Bool { styleMask.contains(.fullScreen) }
     /// Hidden by the user, by a narrow window, or because there is nothing in it.
-    private var hidesSidebar: Bool { Settings.isSidebarHidden || root.bounds.width < Island.Window.listNeeds || isBare }
+    private var hidesSidebar: Bool { Settings.isSidebarHidden || root.bounds.width < Island.Window.listNeeds || isBare || divides && root.bounds.width < needs + Island.Window.sidebarMin + 3 * Island.Window.gap }
+    /// The guide and the code are as wide as a content has to be, or there is
+    /// only the code.
+    private var canDivide: Bool { root.bounds.width - 2 * Island.Window.gap >= 2 * Island.Window.contentMin + Island.Stroke.line }
+    private var divides: Bool { host.wantsGuide && canDivide }
+    /// What the card can't be narrower than while the list can give way.
+    private var needs: CGFloat { divides ? 2 * Island.Window.contentMin + Island.Stroke.line : Island.Window.contentMin }
+    /// The width of the guide, if the user wants it to be `width`.
+    private func divided(_ width: CGFloat) -> CGFloat { min(max(width.rounded(), Island.Window.contentMin), host.frame.width - Island.Window.contentMin - Island.Stroke.line) }
     private var isBare: Bool { state.map { $0.stage == .empty || $0.stage == .failed } ?? true }
 
     private func arrange(soft: Bool = false) {
@@ -360,7 +389,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     private func place() {
         let b = root.bounds, gap = Island.Window.gap, hidden = hidesSidebar
         guard b.width > 0 else { return }
-        let width = min(Settings.sidebar, max(Island.Window.sidebarMin, b.width - 3 * gap - Island.Window.contentMin))
+        let width = min(Settings.sidebar, max(Island.Window.sidebarMin, b.width - 3 * gap - needs))
         sidebar.room = isFull ? gap : Island.Window.bar + gap
         sidebar.frame = NSRect(x: hidden ? -width : gap, y: 0, width: width, height: b.height)
         sidebar.alphaValue = hidden ? 0 : 1
@@ -368,9 +397,15 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         host.left = hidden && !isFull ? Island.Window.lightsRoom - gap : Island.Button.edge
         host.hasPanel = !isBare
         host.frame = NSRect(x: x, y: gap, width: b.width - x - gap, height: b.height - 2 * gap)
-        splitter.frame = NSRect(x: x - gap / 2 - Island.Window.splitter / 2, y: Island.Window.bar + gap, width: Island.Window.splitter, height: b.height - Island.Window.bar - 2 * gap)
         splitter.isHidden = hidden
-        invalidateCursorRects(for: splitter)
+        // Code needs more of the room than words do.
+        host.split = divides ? divided(Settings.guide ?? host.frame.width * 0.4) : 0
+        divider.isHidden = !isSplit
+        for (s, middle) in [(splitter, x - gap / 2), (divider, x + host.split + Island.Stroke.line / 2)] {
+            s.frame = NSRect(x: middle - Island.Window.splitter / 2, y: Island.Window.bar + gap, width: Island.Window.splitter, height: b.height - Island.Window.bar - 2 * gap)
+        }
+        host.seeGuide()
+        for s in [splitter, divider] { invalidateCursorRects(for: s) }
         shield.frame = b
         let w = min(Island.Palette.width, b.width - 40)
         let h = min(palette.fit(w), b.height - 80)
@@ -579,7 +614,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
             Command(title: tr("Open a Repository…"), key: "⌘O") { AppDelegate.shared.openFolder(nil) },
             c("Open a Merge Request…", "⇧⌘M", ReviewWindow.openRequest), c("GitLab Accounts…", "", ReviewWindow.showAccounts),
         ] + (AppDelegate.shared.skillTitle.map { t in [Command(title: t, key: "") { AppDelegate.shared.changeSkill(nil) }] } ?? [])
-            + (state?.guided == true ? [c("Show the Guide", "⇧B", ReviewWindow.showGuide), c(state?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks", "B", ReviewWindow.toggleOrder), c("Remove the Guide", "", ReviewWindow.removeGuide)] : []) + (state?.request == nil ? [] : [c("Show the Discussion", "D", ReviewWindow.showTalk), c(isTalking ? "Comment on the Merge Request…" : "Comment on the Line…", "C", ReviewWindow.comment)] + (canApprove ? [c(state?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request", "", ReviewWindow.approve)] : []) + [c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
+            + (state?.guided == true ? [c(isSplit ? "Hide the Guide" : "Show the Guide", "⇧B", ReviewWindow.showGuide), c(state?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks", "B", ReviewWindow.toggleOrder), c("Remove the Guide", "", ReviewWindow.removeGuide)] : []) + (state?.request == nil ? [] : [c("Show the Discussion", "D", ReviewWindow.showTalk), c(isTalking ? "Comment on the Merge Request…" : "Comment on the Line…", "C", ReviewWindow.comment)] + (canApprove ? [c(state?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request", "", ReviewWindow.approve)] : []) + [c("Get the Latest Version of the Merge Request", "", ReviewWindow.getLatest), c("Open the Merge Request in the Browser", "", ReviewWindow.showRequest)]) + Island.Theme.all.map { t in Command(title: tr("Theme: %@", tr(t.name)), key: "") { AppDelegate.shared.set(theme: t) } }
     }
 
     // ----- what the user can do -------------------------------------------------------------------
@@ -592,7 +627,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         let m = e.modifierFlags.intersection([.command, .option, .control, .shift])
         guard !m.contains(.command) || (123...126).contains(e.keyCode), !m.contains(.control) else { return false }
         let shift = m.contains(.shift), option = m.contains(.option)
-        if let page, let done = turn(e.keyCode, m, page) { return done }
+        if let scrolled, let done = turn(e.keyCode, m, scrolled) { return done }
         switch e.keyCode {
         case 49: readOn(!shift)
         case 38 where !option: nextChange(nil)
@@ -636,8 +671,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case 119: page.move(toEnd: true)
         case 115: page.move(toEnd: false)
         case 8 where isTalking: comment(nil)
-        // What is only for a file.
-        case 3, 5, 6, 8, 13, 31, 123, 124: return false
+        // What is only for a file, and there is none.
+        case 3, 5, 6, 8, 13, 31, 123, 124: return self.page == nil ? nil : false
         default: return nil
         }
         return true
@@ -655,7 +690,10 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
 
     /// One key for the whole review: to the end of a long change, then on.
     private func readOn(_ forward: Bool) {
-        if page.map({ $0.page(forward: forward) }) ?? (isReading && code.page(forward: forward)) { return }
+        if let scrolled, scrolled.page(forward: forward) { return }
+        // The guide beside it is at its end: on with the code.
+        if isInGuide { makeFirstResponder(code) }
+        if page == nil, isReading, code.page(forward: forward) { return }
         step(forward)
     }
 
@@ -704,7 +742,13 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     }
     @objc func showAccounts(_ s: Any?) { begin(Settings.accounts.isEmpty ? .address : .all) }
     @objc func getLatest(_ s: Any?) { send(.getLatest) }
-    @objc func showGuide(_ s: Any?) { if state?.guided == true { code.flush(); send(.select(path: TreeRow.guide)) } }
+    /// Beside the code, and away again; with nothing to stand beside, or no
+    /// room for that, its page.
+    @objc func showGuide(_ s: Any?) {
+        guard state?.guided == true else { return }
+        code.flush()
+        send(isSplit ? .beside(on: false) : canDivide && state?.open != nil ? .beside(on: true) : .select(path: TreeRow.guide))
+    }
     /// The list by the guide's blocks, or by files.
     @objc func toggleOrder(_ s: Any?) { if let s = state, s.guided { send(.byFiles(byFiles: s.byBlocks)) } }
     @objc func removeGuide(_ s: Any?) { if state?.guided == true { send(.clearGuide) } }
@@ -761,7 +805,8 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
         case #selector(goForward): return s?.canGoOn == true
         case #selector(showDefinition), #selector(showUses): return isText && code.hasName
         case #selector(readAndNext): return isReading || page != nil
-        case #selector(showGuide), #selector(removeGuide): return s?.guided == true
+        case #selector(showGuide): i?.title = tr(isSplit ? "Hide the Guide" : "Show the Guide"); return s?.guided == true
+        case #selector(removeGuide): return s?.guided == true
         case #selector(toggleOrder): i?.title = tr(s?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks"); return s?.guided == true
         case #selector(getLatest), #selector(showRequest), #selector(showTalk): return s?.request != nil
         case #selector(approve): i?.title = tr(s?.approval?.isMine == true ? "Take Your Approval Back" : "Approve the Merge Request"); return canApprove
@@ -793,7 +838,7 @@ final class ReviewWindow: NSWindow, NSWindowDelegate {
     }
 
     private func addGuide(_ m: NSMenu) {
-        if !isGuiding { m.add(tr("Show the Guide")) { [weak self] in self?.showGuide(nil) } }
+        if !isGuiding { m.add(tr(isSplit ? "Hide the Guide" : "Show the Guide")) { [weak self] in self?.showGuide(nil) } }
         m.add(tr(state?.byBlocks == true ? "Show the List by Files" : "Show the List by Blocks")) { [weak self] in self?.toggleOrder(nil) }
         m.add(tr("Remove the Guide")) { [weak self] in self?.removeGuide(nil) }
     }
@@ -1115,9 +1160,18 @@ private final class HostView: NSView, Styled {
     let panel = IconButton("sidebar.left"), back = IconButton("chevron.up"), next = IconButton("chevron.down")
     let old = IconButton("clock.arrow.circlepath"), fold = IconButton("arrow.up.and.line.horizontal.and.arrow.down"), wrap = IconButton("arrow.left.and.right"), read = IconButton("circle")
     private let name = Label("", .rowStrong), place = Label("", .row, { $0.dim }), size = Label("", .number, { $0.dim }), number = Label("", .number, { $0.dim }, align: .right)
+    /// Of the guide, when it stands beside the code.
+    private let title = Label(tr("Guide"), .rowStrong)
+    let close = IconButton("xmark")
     let find = FindStrip(), code = CodeView(), talk = TalkPage(), guide = GuidePage(), start = StartCard(), welcome = Welcome(), note = FileNote()
-    private let edge = CALayer()
+    private let edge = CALayer(), rule = CALayer()
 
+    /// The guide has the whole card; or is to stand beside the code.
+    private(set) var isGuideWhole = false, wantsGuide = false
+    /// How wide it is there; 0: it isn't.
+    var split: CGFloat = 0 { didSet { if split != oldValue { (needsLayout, bar.needsLayout) = (true, true) } } }
+    /// Where the code begins.
+    private var codeLeft: CGFloat { split > 0 ? split + Island.Stroke.line : 0 }
     /// Where the bar's first button stands.
     var left: CGFloat = Island.Button.edge { didSet { if left != oldValue { needsLayout = true } } }
     var hasPanel = false { didSet { panel.isHidden = !hasPanel } }
@@ -1134,10 +1188,13 @@ private final class HostView: NSView, Styled {
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         for v in [code, note, talk, guide, find, start, welcome, bar] as [NSView] { addSubview(v) }
-        for v in [panel, leave, name, place, size, number, back, next, old, fold, wrap, read] as [NSView] { bar.addSubview(v) }
+        for v in [panel, leave, title, close, name, place, size, number, back, next, old, fold, wrap, read] as [NSView] { bar.addSubview(v) }
         place.lineBreakMode = .byTruncatingMiddle
-        edge.zPosition = 10
-        layer?.addSublayer(edge)
+        for l in [rule, edge] {
+            l.zPosition = 10
+            layer?.addSublayer(l)
+        }
+        close.name(tr("Hide the guide"), "⇧B")
         // With all of a line seen there is nothing to wrap.
         code.onFit = { [weak self] in if let self { wrap.isEnabled = code.hasLongLines } }
         panel.name(tr("Show or hide the list"), "⌃⌘S")
@@ -1155,12 +1212,50 @@ private final class HostView: NSView, Styled {
         layer?.backgroundColor = Look.now.host
         Motion.still {
             (edge.borderColor, edge.borderWidth, edge.cornerRadius, edge.cornerCurve) = (Look.now.line, Island.Stroke.line, Island.Radius.host, .continuous)
+            rule.backgroundColor = Look.now.line
         }
     }
 
     func set(stage: Stage) {
         Motion.show(start, stage == .proposal || isEmpty)
         Motion.show(welcome, stage == .empty || stage == .failed)
+    }
+
+    private var showsGuide: Bool { isGuideWhole || split > 0 }
+    private var isTurning = false
+
+    /// The window may have no room for it any more, or has it again.
+    func seeGuide() { if !isTurning { Motion.show(guide, showsGuide) } }
+
+    /// The guide comes, goes, or makes room for the code. `place` gives the
+    /// panels their widths.
+    func turn(whole: Bool, beside: Bool, place: () -> Void) {
+        let was = (isWhole: isGuideWhole, isSplit: split > 0, code: codeLeft, text: guide.left, name: name.frame.minX)
+        (isGuideWhole, wantsGuide, needsLayout, isTurning) = (whole, beside, true, true)
+        place()
+        isTurning = false
+        layoutSubtreeIfNeeded()
+        let code = [code, note, find].compactMap(\.layer), names = [name, self.place, size].compactMap(\.layer), delta = was.code - codeLeft
+        guard !was.isWhole, !isGuideWhole, delta != 0, let panel = guide.layer else {
+            _ = guide.layer.flatMap(Motion.stay)
+            Motion.show(guide, showsGuide)
+            // The page is there before and after: only its column moves.
+            if was.isWhole || was.isSplit, showsGuide { guide.move(from: was.text) }
+            if was.isWhole, split > 0 { (code + names + [rule]).forEach { Motion.fadeIn($0) } }
+            return
+        }
+        // Beside the code it is a panel, and slides in and out with it.
+        code.forEach { Motion.move($0, "position.x", from: delta) }
+        names.forEach { Motion.move($0, "position.x", from: was.name - name.frame.minX) }
+        Motion.move(rule, "position.x", from: delta)
+        if split > 0 {
+            guide.isHidden = false
+            Motion.still { panel.opacity = 1 }
+            Motion.move(panel, "position.x", from: Motion.stay(panel) ?? delta)
+            [title, close].compactMap(\.layer).forEach { Motion.fadeIn($0) }
+        } else {
+            Motion.leave(panel, "position.x", by: -delta) { [weak self] in if let self, !showsGuide { guide.isHidden = true } }
+        }
     }
 
     func show(_ d: Doc?, _ s: Snapshot) {
@@ -1239,6 +1334,8 @@ private final class HostView: NSView, Styled {
         CATransaction.begin()
         if !NSAnimationContext.current.allowsImplicitAnimation { CATransaction.setDisableActions(true) }
         edge.frame = b
+        // Without a guide it is just outside.
+        rule.frame = CGRect(x: codeLeft - Island.Stroke.line, y: 0, width: Island.Stroke.line, height: b.height)
         CATransaction.commit()
         bar.frame = NSRect(x: 0, y: 0, width: b.width, height: h)
         panel.frame.origin = NSPoint(x: left, y: y)
@@ -1258,18 +1355,27 @@ private final class HostView: NSView, Styled {
             x += Island.Button.step
         }
         x += 6
-        let title = min(name.wide, max(0, right - x))
-        name.frame = NSRect(x: x, y: 10, width: title, height: 18)
-        x += title + 10
+        (title.isHidden, close.isHidden) = (split == 0, split == 0)
+        if split > 0 {
+            close.frame.origin = NSPoint(x: split - Island.Button.edge - Island.Button.width, y: y)
+            title.frame = NSRect(x: x, y: 10, width: min(title.wide, max(0, close.frame.minX - x)), height: 18)
+            x = codeLeft + Island.Button.edge + 6
+        }
+        let named = min(name.wide, max(0, right - x))
+        name.frame = NSRect(x: x, y: 10, width: named, height: 18)
+        x += named + 10
         let sum = size.wide <= right - x ? size.wide : 0
         let room = max(0, right - x - (sum > 0 ? sum + 10 : 0)), folder = room > 50 ? min(place.wide, room) : 0
         place.frame = NSRect(x: x, y: 10, width: folder, height: 18)
         if folder > 0 { x += folder + 10 }
         size.frame = NSRect(x: x, y: 11, width: sum, height: 16)
         let strip = find.isHidden ? 0 : Island.Find.bar
-        find.frame = NSRect(x: 0, y: h, width: b.width, height: Island.Find.bar)
-        code.frame = NSRect(x: 0, y: h + strip, width: b.width, height: b.height - h - strip)
+        find.frame = NSRect(x: codeLeft, y: h, width: b.width - codeLeft, height: Island.Find.bar)
+        code.frame = NSRect(x: codeLeft, y: h + strip, width: b.width - codeLeft, height: b.height - h - strip)
         note.frame = code.frame
-        for v in [start, welcome, talk, guide] as [NSView] { v.frame = NSRect(x: 0, y: h, width: b.width, height: b.height - h) }
+        for v in [start, welcome, talk] as [NSView] { v.frame = NSRect(x: 0, y: h, width: b.width, height: b.height - h) }
+        // While it goes it stays as it was.
+        guide.isAway = !showsGuide
+        if showsGuide { guide.frame = NSRect(x: 0, y: h, width: isGuideWhole ? b.width : split, height: b.height - h) }
     }
 }

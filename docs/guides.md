@@ -74,7 +74,8 @@ core/Cargo.lock
 ## Reading it
 
 - **The list has two orders**, files and blocks; `B` switches. A block is a row with its number, title and lines left, and opens to its files. The order of blocks is the order of steps: space, `J`, `K` and `↩` go through the change as the guide does.
-- **The page "Guide"** is the first row, as "Discussion" is: the introduction, then the blocks with their words. It says that an agent wrote it. A link goes to the code, `⌘[` comes back.
+- **The page "Guide"** is the first row, as "Discussion" is: the introduction, then the blocks with their words. It says that an agent wrote it.
+- **A link opens the code beside the page.** The words that were clicked stay where they are, and the next link changes only the code. The page stays there, whatever is read next, till it is put away (`⇧B`, or its button); its row in the list shows it alone again, and so does `⌘[` from the first link. Going on with the keys from the end of the page is no link: the code then has all the room. In a window under 700 points there is no room for both, and a link leads to the code alone.
 - **In a file that is in several blocks**, the changes of the others are folded, with their count and their block's title: "28 changed lines in “The palette”". They open where they are.
 - **Read is kept for each block's part of a file**, by its content. A file is read when all its parts are, and marking the file marks them all. After the agent changes something, only the parts with other lines are to be read again.
 - **A remark stands under its line** like a thread, and says that it is the agent's. "Comment…" puts its words into the comment box, where the reader changes them and presses Send, or doesn't. "Dismiss" takes it away.

@@ -53,6 +53,8 @@ pub enum Input {
     ClearGuide,
     /// A link of the guide, by its number.
     FollowLink { place: u32 },
+    /// The guide stands beside the open file, or doesn't.
+    Beside { on: bool },
     /// By the ids that remarks have among the threads.
     Dismiss { remark: String },
     Discuss { remark: String },
@@ -136,6 +138,7 @@ impl From<Input> for Event {
             I::ByFiles { by_files } => Event::ByFiles(by_files),
             I::ClearGuide => Event::ClearGuide,
             I::FollowLink { place } => Event::FollowLink(place),
+            I::Beside { on } => Event::Beside(on),
             I::Dismiss { remark } => Event::Dismiss(remark),
             I::Discuss { remark } => Event::Discuss(remark),
             I::PaletteFiles => Event::Palette(PaletteInput::Files),

@@ -63,7 +63,7 @@ import RavenglassRust
     private var failed = 0
     private var line = "" { didSet { watchdog(line) } }
     private var limit: DispatchSourceTimer?
-    private var tree: [String: CGFloat] = [:], code: [RowKey: CGFloat] = [:], talk: [String: CGFloat] = [:]
+    private var tree: [String: CGFloat] = [:], code: [RowKey: CGFloat] = [:], talk: [String: CGFloat] = [:], words: (String, CGFloat?) = ("", nil)
     private var document: UInt64 = 0
     private var takes = 0
     private var isTimed = false
@@ -253,6 +253,8 @@ import RavenglassRust
             let wanted = words.dropFirst(2).joined(separator: " "), is_ = value(words[1]).trimmingCharacters(in: .whitespaces)
             check(is_ == wanted, "it is \(is_)")
         case "hold": (tree, code, talk, document) = (window.tree.picture, seen, window.talk.picture, window.code.doc?.id ?? 0)
+            // `hold guide some words`: where they are on the guide's page.
+            if words.count > 2 { self.words = (words.dropFirst(2).joined(separator: " "), window.guidePage.seen(words.dropFirst(2).joined(separator: " "))) }
         case "held": held(words)
         case "shot":
             await settle()
@@ -342,7 +344,10 @@ import RavenglassRust
         case "guided": "\(s?.guided ?? false)"
         case "by-blocks": "\(s?.byBlocks ?? false)"
         // The page of the guide, if it is on the screen.
-        case "guide": window.isGuiding ? window.guidePage.says.replacingOccurrences(of: "\n", with: "|") : ""
+        case "split": "\(window.isSplit)"
+        case "guide-width": "\(Int(window.guidePage.frame.width))"
+        case "keys": window.isInGuide ? "guide" : "code"
+        case "guide": window.isGuiding || window.isSplit ? window.guidePage.says.replacingOccurrences(of: "\n", with: "|") : ""
         case "guide-offset": "\(Int(window.guidePage.scroll.offset.rounded()))"
         // The rows of the blocks: open or not, the title, lines left.
         case "blocks": window.tree.rows.filter(\.isBlock).map { "\($0.isOpen ? "-" : "+") \($0.name) \($0.isRead ? "read" : "\($0.added)")\($0.isAgain ? " changed" : "")" }.joined(separator: ", ")
@@ -455,6 +460,9 @@ import RavenglassRust
         case "talk":
             let now = window.talk.picture, wanted = words.count > 2 ? [words[2]] : Array(talk.keys)
             for k in wanted { check(near(talk[k], now[k]), "\(k) was at \(talk[k] ?? -1), it is at \(now[k] ?? -1)") }
+        case "guide":
+            let now = window.guidePage.seen(self.words.0)
+            check(near(self.words.1, now), "it was at \(self.words.1 ?? -1), it is at \(now ?? -1)")
         case "line":
             let key = RowKey(kind: .new, line: Int32(words[2]) ?? 0), now = seen
             // Where the text stood says which of the two went wrong.

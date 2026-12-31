@@ -1,0 +1,196 @@
+# A link on the guide's page opens the code beside it: the text stays.
+open $SHOP
+key return
+until stage review
+tell guide set $SCRIPTS/guide.md
+expect guided true
+expect split false
+hold guide below zero
+link below zero
+wait
+expect split true
+expect path Sources/Billing/DiscountRule.swift
+expect lines-selected :11
+expect keys code
+# The words that were clicked are where they were, though the lines are shorter.
+held guide
+buttons
+shot beside
+light dark
+shot beside-dark
+light light
+# The next link changes only the code.
+hold guide keeps the list
+link keeps the list
+wait
+expect split true
+expect path Sources/Orders/Order.swift
+expect lines-selected :7-8
+held guide
+# So do the list, the steps and the way back.
+key j
+wait
+expect split true
+do goBack:
+wait
+expect split true
+do goBack:
+wait
+expect split true
+expect path Sources/Billing/DiscountRule.swift
+held guide
+# Before the first link the guide was alone.
+do goBack:
+wait
+expect split false
+expect path
+do goForward:
+wait
+expect split true
+expect path Sources/Billing/DiscountRule.swift
+# The wheel and the keys go to the one they are meant for.
+hold
+wheel 400 500 200
+wait
+held line 5
+key pagedown
+wait
+click 400 300
+wait
+expect keys guide
+hold
+key home
+wait
+expect guide-offset 0
+held line 5
+key end
+wait
+held line 5
+# A key for the code works from there too.
+key f
+wait
+expect fold true
+key f
+wait
+# At its end the guide gives way to the code.
+key space
+wait
+expect keys code
+# The line between them is moved, and the code keeps its place.
+hold
+size 1400 780
+wait
+click 120 172
+wait
+expect guide-width 450
+hold
+drag 718 400 818 400
+wait
+expect guide-width 550
+held line 1
+expect selected
+buttons
+shot beside-wide
+# Neither gets narrower than it can be read.
+drag 818 400 1390 400
+wait
+expect guide-width 783
+buttons
+drag 1051 400 200 400
+wait
+expect guide-width 340
+expect selected
+buttons
+drag 608 400 708 400
+wait
+expect guide-width 440
+# There is no room for both: only the code, and the guide is a page.
+size 640 600
+wait
+expect split false
+expect path Sources/Billing/DiscountRule.swift
+shot beside-narrow
+size 1180 780
+wait
+expect split true
+# Put away by its button, the code has all the room and stays where it is.
+hold
+press Hide the guide
+expect split false
+# On its way out it takes no clicks.
+buttons
+wait
+held line 1
+expect path Sources/Billing/DiscountRule.swift
+expect keys code
+key shift+b
+wait
+expect split true
+expect keys guide
+held line 1
+buttons
+key shift+b
+wait
+expect split false
+held line 1
+key shift+b
+wait
+# Quickly there and back again.
+key shift+b
+wait 60
+key shift+b
+wait 60
+key shift+b
+buttons
+wait
+expect split false
+held line 1
+key shift+b
+wait 60
+key shift+b
+wait 60
+key shift+b
+wait
+expect split true
+buttons
+# It is there again the next time.
+wait 700
+again
+expect split true
+expect path Sources/Billing/DiscountRule.swift
+expect keys code
+# In a small window the list gives way first, and comes back with the room.
+size 860 600
+wait
+expect split true
+expect sidebar true
+buttons
+shot beside-small
+size 720 600
+wait
+expect split true
+buttons
+shot beside-smallest
+size 1180 780
+wait
+# Who finds something in the file goes on with it.
+do find:
+type case
+wait
+expect finding true
+buttons
+shot beside-find
+key esc
+wait
+# The row in the list is the whole page.
+click 120 116
+wait
+expect split false
+expect path
+key space
+key space
+wait
+expect split false
+do removeGuide:
+wait
+expect split false

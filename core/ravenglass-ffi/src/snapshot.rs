@@ -440,8 +440,9 @@ pub struct Snapshot {
     /// There is a guide; `Core::guide` has changed when this has.
     pub guided: bool,
     pub guide_version: u64,
-    /// Its page is on the screen.
+    /// Its page is on the screen, alone or beside the open file.
     pub guiding: bool,
+    pub beside: bool,
     /// The list goes by its blocks.
     pub by_blocks: bool,
     pub blocks: Vec<BlockItem>,
@@ -730,6 +731,7 @@ impl Snapshot {
             guided: v.guided.is_some(),
             guide_version,
             guiding: v.guiding,
+            beside: v.beside,
             by_blocks: v.by_blocks,
             blocks: v.blocks.iter().map(|b| BlockItem { files: b.files, added: b.added, removed: b.removed, left: b.left, unread: b.unread, is_other: b.is_other }).collect(),
             talk: v.talk.as_ref().map(|t| TalkItem {

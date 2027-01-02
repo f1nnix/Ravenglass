@@ -1,7 +1,5 @@
 # Guided reviews: the design
 
-Status: built, except merge requests by command and what is under "Left for later".
-
 An agent reads a large change first and writes a **guide**: the change cut into blocks, in the order to read them, with a few words on each and its remarks at their lines. The reader goes through it in Ravenglass. The agent talks to the program through a command, `ravenglass`, and learns how from a skill, `ravenglass-guide`.
 
 Three promises hold it together:
@@ -91,8 +89,6 @@ Words for people, `--json` for programs. It works on the review of the current f
 | Command | What it does |
 | --- | --- |
 | `ravenglass open [folder] [--from A] [--to B]` | opens a review, starts the program if needed |
-| `ravenglass open <link or !12>` | asks for a merge request, see below; not built |
-| `ravenglass requests` | open merge requests; not built |
 | `ravenglass status` | open reviews; for each: folder, range, request, what is read, where the reader is, what is selected |
 | `ravenglass changes [--text]` | the changes the review shows, with addresses, sizes and the names around them, and a `version` |
 | `ravenglass show <address>` | goes there; `⌘[` leads back |
@@ -102,9 +98,9 @@ Words for people, `--json` for programs. It works on the review of the current f
 | `ravenglass guide get`, `guide clear` | the guide with its present addresses; takes it away |
 | `ravenglass skill install\|remove\|status\|print` | the skill, see below |
 
-`guide set --version V` is refused if the code has changed since `changes` gave that `version`, with the files that did. Exit codes: 0 done, 1 refused (with the reasons), 2 wrong use, 3 the program isn't running, 4 it waits for the reader (only for merge requests, so not used yet).
+`guide set --version V` is refused if the code has changed since `changes` gave that `version`, with the files that did. Exit codes: 0 done, 1 refused (with the reasons), 2 wrong use, 3 the program isn't running.
 
-**A merge request is opened by the reader.** Opening one fetches it and may add a worktree, which today happens only when the user asks. So the command brings the request up in a window with an Open button, and ends with 4 until it is pressed. One that is already open is shown at once.
+**A merge request is opened by the reader**, in the program. Then all commands work on it.
 
 **What there is no command for:** to comment, resolve, approve, delete, mark as read, change settings, or read a token.
 
@@ -144,14 +140,15 @@ name: ravenglass-guide
 description: Prepare a change for reading in Ravenglass, the Mac app for reviewing changes. Groups a branch, a merge request or a large diff into blocks in the order to read them, explains each, and puts review findings at their lines. Use when asked to explain, walk through, group or guide a review, or to show a code review's findings in Ravenglass.
 allowed-tools: Bash(ravenglass *)
 metadata:
-  ravenglass-skill: "1"
+  ravenglass-skill: "0.7.1 3f9c…"
 ---
-Run `ravenglass skill print` and follow the guide it prints: it comes from the
-installed Ravenglass and fits its commands. If the command isn't found, say
-that Ravenglass has to be installed or opened once, and stop.
+Run `ravenglass skill print` and follow what it prints: it comes from the
+installed Ravenglass and fits its commands. If `ravenglass` isn't found, the
+command is `/Applications/Ravenglass.app/Contents/Helpers/ravenglass`.
+If that isn't there either, say that Ravenglass has to be installed, and stop.
 ```
 
-The real instructions come from the program, so they never fall behind it. Rex does the same. `allowed-tools` spares the user a question for every command; that is safe only because no command acts for them.
+The mark has the version and a sum of the text: one that somebody changed isn't ours any more, and is left alone. The real instructions come from the program, so they never fall behind it. `allowed-tools` spares the user a question for every command; that is safe only because no command acts for them.
 
 What `skill print` says, in short:
 
@@ -172,20 +169,3 @@ What `skill print` says, in short:
 - **Before anything is written**, it says what will be: the skill's folder, and a link to the command in the first of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` that is there and can be written to. Nothing asks for a password.
 - **What isn't ours isn't touched:** if there is another skill or command of that name, it says so and leaves it.
 - Running sessions of Claude Code find the skill by themselves, without a restart.
-
-## In what order to build it
-
-Each step is of use alone.
-
-1. **The command**: the socket, `status`, `changes`, `show`, `open` for a folder, `find`, `define`, `uses`.
-2. **The guide**: its text and check (`ravenglass-guide`, a crate of pure functions), the page, blocks in the list, what is read by parts.
-3. **The skill** and its suggestion.
-4. **Remarks**, and a comment made from one.
-5. **Merge requests** by command. Not built: a merge request is opened in the program, then all commands work on it.
-
-Left for later: `ravenglass://` links for explainers kept elsewhere (they would only show a place in a review that is open), and a question from the reader back to the agent.
-
-## To be tried before it is relied on
-
-- Whether Claude starts `/code-review` by itself when this skill calls for it. Claude Code's documentation doesn't say. If it doesn't, the skill asks the user to type it.
-- Where the skill goes if Claude Code's folder was moved with `CLAUDE_CONFIG_DIR`. The program can't see that setting; `ravenglass skill install`, run in a terminal, can.

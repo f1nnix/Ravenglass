@@ -16,6 +16,7 @@ mod store;
 mod texts;
 mod watch;
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crux_core::{Core, Request};
+use crux_core::{App, Core, Request};
 use parking_lot::Mutex;
 use ravenglass_app::{Effect, Event, GitOp, GitOutput, ListError, OpenError, PlaceError, Points, Ravenglass, SpotError, StoreOp, TimeOp, ViewModel, WatchOp, WebAnswer, WebOp};
 
@@ -157,11 +158,11 @@ impl Rt {
             // One picture for all that is waiting.
             for _ in 0..64 {
                 match next.take() {
-                    Some(Msg::Event(e)) => {
-                        let effects = self.core.process_event(e);
-                        self.carry_out(effects);
-                    }
-                    Some(Msg::Task(t)) => t(&mut self),
+                    Some(Msg::Event(e)) => self.guard(|rt| {
+                        let effects = rt.core.process_event(e);
+                        rt.carry_out(effects);
+                    }),
+                    Some(Msg::Task(t)) => self.guard(t),
                     Some(Msg::Stop) => return,
                     None => break,
                 }
@@ -170,11 +171,24 @@ impl Rt {
             if let Some(m) = next {
                 let _ = self.inbox.send(m);
             }
-            self.wake();
+            self.guard(Rt::wake);
             if std::mem::take(&mut self.render) {
-                self.ui.render();
+                self.guard(|rt| rt.ui.render());
             }
         }
+    }
+
+    /// A panic would end this thread in silence: the window would stay and
+    /// answer nothing. If the core's state went with it, nothing can bring it
+    /// back, so the program ends and leaves a report; what was kept is on the
+    /// disk. After any other panic it goes on.
+    fn guard(&mut self, work: impl FnOnce(&mut Rt)) {
+        let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(self))) else { return };
+        if is_lost(&self.core, &*panic) {
+            log::error!("the core panicked and its state is lost; ending the program");
+            std::process::abort();
+        }
+        log::error!("the core's thread caught a panic: {}", words(&*panic));
     }
 
     fn wake(&mut self) {
@@ -264,6 +278,18 @@ impl Rt {
     }
 }
 
+/// Whether a panic left the core locked for good: in an update (then it can't
+/// be drawn either) or in what goes on after an answer, which only the next
+/// call finds out. Everything asked of it from then on would panic too.
+fn is_lost<A: App>(core: &Core<A>, panic: &(dyn Any + Send)) -> bool {
+    words(panic).contains("poisoned") || catch_unwind(AssertUnwindSafe(|| drop(core.view()))).is_err()
+}
+
+/// What a panic says.
+fn words(panic: &(dyn Any + Send)) -> &str {
+    panic.downcast_ref::<&str>().copied().or_else(|| panic.downcast_ref::<String>().map(String::as_str)).unwrap_or("(nothing)")
+}
+
 fn perform(op: GitOp, git: Option<Arc<Git>>, support: &Path) -> (GitOutput, Option<Arc<Git>>) {
     if let GitOp::Open { path } = &op {
         return match Git::open(path) {
@@ -314,5 +340,80 @@ fn failed(op: &GitOp) -> GitOutput {
         GitOp::Warm { .. } => GitOutput::Warmed,
         GitOp::Find { .. } => GitOutput::Found(ravenglass_app::Found::default()),
         GitOp::Define { .. } => GitOutput::Defined(ravenglass_app::Defined::default()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crux_core::Command;
+    use crux_core::render::{RenderOperation, render};
+
+    /// Breaks when it is told to.
+    #[derive(Default)]
+    struct Fragile;
+
+    enum Drawn {
+        Render(#[allow(dead_code)] Request<RenderOperation>),
+    }
+
+    impl From<Request<RenderOperation>> for Drawn {
+        fn from(r: Request<RenderOperation>) -> Drawn {
+            Drawn::Render(r)
+        }
+    }
+
+    impl crux_core::Effect for Drawn {}
+
+    impl App for Fragile {
+        type Event = bool;
+        type Model = u32;
+        type ViewModel = u32;
+        type Effect = Drawn;
+
+        fn update(&self, breaks: bool, model: &mut u32) -> Command<Drawn, bool> {
+            assert!(!breaks, "a mistake in the core");
+            *model += 1;
+            render()
+        }
+
+        fn view(&self, model: &u32) -> u32 {
+            *model
+        }
+    }
+
+    fn panic_of(f: impl FnOnce()) -> Box<dyn Any + Send> {
+        catch_unwind(AssertUnwindSafe(f)).expect_err("it panics")
+    }
+
+    #[test]
+    fn a_panic_in_the_core_loses_it_and_another_does_not() {
+        let core = Core::<Fragile>::new();
+        let _ = core.process_event(false);
+        let other = panic_of(|| panic!("a mistake beside it"));
+        assert!(!is_lost(&core, &*other));
+        assert_eq!(core.view(), 1);
+        // After an answer: the next call says it.
+        assert!(is_lost(&core, &*panic_of(|| panic!("Capability runtime lock was poisoned: {}", 1))));
+        let own = panic_of(|| drop(core.process_event(true)));
+        assert!(is_lost(&core, &*own));
+    }
+
+    struct Nobody;
+
+    impl Ui for Nobody {
+        fn render(&self) {}
+    }
+
+    #[test]
+    fn the_cores_thread_goes_on_after_a_panic() {
+        let support = std::env::temp_dir().join(format!("ravenglass-guard-{}", std::process::id()));
+        let runtime = Runtime::start(support.clone(), Arc::new(Nobody));
+        let (say, hear) = mpsc::channel();
+        let _ = runtime.inbox.send(Msg::Task(Box::new(|_| panic!("a mistake in a task"))));
+        let _ = runtime.inbox.send(Msg::Task(Box::new(move |_| say.send(()).unwrap())));
+        assert_eq!(hear.recv_timeout(Duration::from_secs(10)), Ok(()));
+        runtime.shutdown();
+        let _ = std::fs::remove_dir_all(support);
     }
 }

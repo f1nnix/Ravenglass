@@ -243,6 +243,7 @@ import RavenglassRust
 
     @objc private func pickTheme(_ s: NSMenuItem) { Island.Theme.all.first { $0.id == s.representedObject as? String }.map(set(theme:)) }
     @objc private func pickLight(_ s: NSMenuItem) { (s.representedObject as? String).flatMap(Settings.Light.init).map(set(light:)) }
+    @objc private func pickMovement(_ s: NSMenuItem) { (s.representedObject as? String).flatMap(Settings.Movement.init).map { Settings.movement = $0 } }
     @objc private func larger(_ s: Any?) { Settings.codeSize += 1; restyle() }
     @objc private func smaller(_ s: Any?) { Settings.codeSize -= 1; restyle() }
     @objc private func usual(_ s: Any?) { Settings.codeSize = Island.Text.code.size; restyle() }
@@ -254,6 +255,7 @@ import RavenglassRust
             i.title = skillTitle ?? tr("Install the Claude Code Skill…")
             return skillTitle != nil
         case #selector(pickLight): i.state = i.representedObject as? String == Settings.light.rawValue ? .on : .off
+        case #selector(pickMovement): i.state = i.representedObject as? String == Settings.movement.rawValue ? .on : .off
         default: break
         }
         return true
@@ -325,6 +327,7 @@ import RavenglassRust
             item(tr("Hide the List"), #selector(ReviewWindow.toggleSidebar), "s", [.command, .control]), line(),
             sub(tr("Theme"), Island.Theme.all.map { item(tr($0.name), #selector(pickTheme), "", [], $0.id, own: true) }),
             sub(tr("Light or Dark"), [item(tr("As in the System"), #selector(pickLight), "", [], "system", own: true), item(tr("Light"), #selector(pickLight), "", [], "light", own: true), item(tr("Dark"), #selector(pickLight), "", [], "dark", own: true)]),
+            sub(tr("Motion"), [item(tr("Always"), #selector(pickMovement), "", [], "always", own: true), item(tr("As in the System"), #selector(pickMovement), "", [], "system", own: true), item(tr("Off"), #selector(pickMovement), "", [], "off", own: true)]),
             line(), item(tr("Larger Text"), #selector(larger), "+", own: true), item(tr("Smaller Text"), #selector(smaller), "-", own: true), item(tr("Usual Size"), #selector(usual), "0", own: true), line(),
             item(tr("Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])

@@ -62,7 +62,7 @@ class Pressable: NSView, Styled {
 
     func restyle() {
         CATransaction.begin()
-        CATransaction.setAnimationDuration(Motion.isOn ? Island.Motion.shade : 0)
+        CATransaction.setAnimationDuration(Motion.fades ? Island.Motion.shade : 0)
         layer?.backgroundColor = shade
         CATransaction.commit()
     }

@@ -40,6 +40,7 @@
 //   expect WHAT VALUE      as `until`, but now; also: selected TEXT, text TEXT
 //   shot NAME              a picture of the window
 //   size W H, theme ID, light light|dark, scale POINTS
+//   motion always|system|off
 //   time NAME COMMAND…     how long the command takes till it is drawn
 //   arrive PATH COMMAND…   how long it takes till this file is drawn
 //   frames NAME COMMAND…   how long the main thread was busy for each frame
@@ -268,6 +269,7 @@ import RavenglassRust
             window.appearance = NSAppearance(named: words[1] == "dark" ? .darkAqua : .aqua)
             Look.now = Look(theme: Look.now.theme, isDark: words[1] == "dark")
             window.restyle()
+        case "motion": Settings.movement = Settings.Movement(rawValue: words[1]) ?? .always
         case "time", "arrive":
             let t = CACurrentMediaTime(), before = takes
             let isThere = { [self] in words[0] == "time" ? takes != before : value("path") == words[1] }
@@ -437,6 +439,8 @@ import RavenglassRust
                 return "\(i.phys_footprint / 1_000_000) MB"
             }()
         case "note": window.note
+        case "motion": "\(Settings.movement)"
+        case "gliding": "\(window.code.scroll.isGliding)"
         case "trouble": s?.trouble.map { "\($0)" } ?? ""
         default: "?"
         }

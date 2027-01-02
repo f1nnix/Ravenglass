@@ -1,0 +1,20 @@
+# Things move as the user chose, and come to the same place either way.
+open $SHOP
+size 900 420
+key return
+wait
+do pickMovement: Always
+expect motion always
+key end
+expect gliding true
+wait
+expect gliding false
+expect offset 100
+key home
+wait
+expect offset 0
+# The same without.
+motion off
+key end
+expect gliding false
+expect offset 100

@@ -7,9 +7,18 @@ import Islands
 import QuartzCore
 
 @MainActor enum Motion {
-    /// Scripted runs turn it off: the result has to be the same.
-    static var isForbidden = false
-    static var isOn: Bool { !isForbidden && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Whether places change by a movement. Without it the result is the same,
+    /// at once.
+    static var isOn: Bool {
+        switch Settings.movement {
+        case .always: true
+        case .system: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        case .off: false
+        }
+    }
+
+    /// Less motion in the system is about places: what comes and goes still fades.
+    static var fades: Bool { Settings.movement != .off }
 
     /// Changes layers without the animations they would make themselves.
     static func still(_ body: () -> Void) {
@@ -57,7 +66,7 @@ import QuartzCore
     }
 
     static func fadeIn(_ layer: CALayer, _ time: Double = Island.Motion.appear) {
-        guard !isForbidden else { return }
+        guard fades else { return }
         let a = CABasicAnimation(keyPath: "opacity")
         a.fromValue = 0
         (a.duration, a.timingFunction) = (time, CAMediaTimingFunction(name: .easeOut))
@@ -67,7 +76,7 @@ import QuartzCore
     /// Fades the layer out and takes it away.
     static func remove(_ layer: CALayer, _ time: Double = Island.Motion.fade, done: (() -> Void)? = nil) {
         let end = { layer.removeFromSuperlayer(); done?() }
-        guard !isForbidden else { end(); return }
+        guard fades else { end(); return }
         let a = CABasicAnimation(keyPath: "opacity")
         a.fromValue = layer.presentation()?.opacity ?? layer.opacity
         a.toValue = 0
@@ -86,7 +95,7 @@ import QuartzCore
             still { layer.opacity = 1 }
             if was { fadeIn(layer, time ?? Island.Motion.appear) }
         } else if !view.isHidden, layer.opacity != 0 {
-            guard !isForbidden else { view.isHidden = true; return }
+            guard fades else { view.isHidden = true; return }
             let a = CABasicAnimation(keyPath: "opacity")
             (a.fromValue, a.toValue) = (layer.presentation()?.opacity ?? 1, 0)
             a.duration = time ?? Island.Motion.fade

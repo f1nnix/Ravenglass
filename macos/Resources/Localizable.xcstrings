@@ -1097,6 +1097,16 @@
         }
       }
     },
+    "Always": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всегда"
+          }
+        }
+      }
+    },
     "An agent wrote this. No change is left out of it": {
       "localizations": {
         "ru": {
@@ -2419,6 +2429,16 @@
         }
       }
     },
+    "Motion": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движение"
+          }
+        }
+      }
+    },
     "Move Ravenglass to Applications first": {
       "localizations": {
         "ru": {
@@ -2545,6 +2565,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сейчас"
+          }
+        }
+      }
+    },
+    "Off": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключено"
           }
         }
       }

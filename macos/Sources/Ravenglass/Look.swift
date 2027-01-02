@@ -94,6 +94,15 @@ extension Island.Text {
         set { set("light", newValue.rawValue) }
     }
 
+    enum Movement: String { case always, system, off }
+
+    /// Whether things move to their new places. A scripted run begins without:
+    /// the result has to be the same, and a window nobody sees gets no frames.
+    static var movement: Movement {
+        get { get("movement").flatMap(Movement.init) ?? (Script.isOn ? .off : .always) }
+        set { set("movement", newValue.rawValue) }
+    }
+
     /// Of the code; the interface keeps its own.
     static var codeSize: CGFloat {
         get { get("codeSize") ?? Island.Text.code.size }
